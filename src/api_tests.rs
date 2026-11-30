@@ -2602,7 +2602,10 @@ async fn backup_copies_database_and_files_and_can_be_restored(pool: PgPool) {
     assert_eq!(dumps.len(), 1, "{dumps:?}");
 
     // Restore drill: the dump loads into an empty database with every row.
-    let restored = format!("{database}_restore");
+    // Postgres cuts names at 63 bytes, and sqlx's test names are long, so
+    // "<name>_restore" could truncate back to the test database's own name.
+    let suffix = &database[database.len().saturating_sub(40)..];
+    let restored = format!("restore_{suffix}");
     sqlx::query(&format!(r#"create database "{restored}""#))
         .execute(&pool)
         .await
