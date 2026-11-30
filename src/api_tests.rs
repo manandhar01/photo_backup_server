@@ -2606,10 +2606,14 @@ async fn backup_copies_database_and_files_and_can_be_restored(pool: PgPool) {
     // "<name>_restore" could truncate back to the test database's own name.
     let suffix = &database[database.len().saturating_sub(40)..];
     let restored = format!("restore_{suffix}");
-    sqlx::query(&format!(r#"create database "{restored}""#))
-        .execute(&pool)
-        .await
-        .unwrap();
+    // Database names can't be bound parameters; this one is built from the
+    // test database's own name, not from input.
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        r#"create database "{restored}""#
+    )))
+    .execute(&pool)
+    .await
+    .unwrap();
     let out = std::process::Command::new("pg_restore")
         .args(["--no-owner", "--dbname", &database_url_for(&restored)])
         .arg(&dumps[0])
@@ -2627,10 +2631,12 @@ async fn backup_copies_database_and_files_and_can_be_restored(pool: PgPool) {
             .await
             .unwrap();
     copy.close().await;
-    sqlx::query(&format!(r#"drop database "{restored}""#))
-        .execute(&pool)
-        .await
-        .unwrap();
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        r#"drop database "{restored}""#
+    )))
+    .execute(&pool)
+    .await
+    .unwrap();
     assert_eq!(
         rows,
         vec![
