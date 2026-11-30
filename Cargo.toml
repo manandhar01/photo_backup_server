@@ -10,6 +10,7 @@ bcrypt = "0.17.0"
 chrono = { version = "0.4.40", features = ["serde"] }
 dotenvy = "0.15.7"
 ffprobe = "0.4.0"
+fs4 = "1.1.0"
 hyper = "1.6.0"
 image = "0.25.6"
 imageinfo = "0.7.27"

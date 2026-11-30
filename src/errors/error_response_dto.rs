@@ -49,6 +49,9 @@ impl From<AppError> for ErrorResponseDto {
                 StatusCode::RANGE_NOT_SATISFIABLE,
                 format!("Range not satisfiable for size {size}"),
             ),
+            AppError::InsufficientStorage(message) => {
+                ErrorResponseDto::new(StatusCode::INSUFFICIENT_STORAGE, message)
+            }
             AppError::InternalServerError(message) => {
                 ErrorResponseDto::new(StatusCode::INTERNAL_SERVER_ERROR, message)
             }

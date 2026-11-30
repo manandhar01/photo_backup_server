@@ -42,6 +42,11 @@ impl TestResponse {
 }
 
 fn test_app(pool: PgPool) -> TestApp {
+    test_app_with_min_free(pool, 0)
+}
+
+/// `min_free_bytes`: uploads are refused when they'd leave less free space.
+fn test_app_with_min_free(pool: PgPool, min_free_bytes: u64) -> TestApp {
     INIT.call_once(|| {
         std::env::set_var("JWT_SECRET", "test-secret");
     });
@@ -51,6 +56,8 @@ fn test_app(pool: PgPool) -> TestApp {
         db: pool.clone(),
         upload_dir: upload_dir.path().to_path_buf(),
         trash_retention_days: 30,
+        min_free_bytes,
+        integrity_scan_interval: None,
     });
 
     let router =
@@ -1734,4 +1741,319 @@ async fn check_hashes_validates_input(pool: PgPool) {
         )
         .await;
     assert_eq!(res.status, StatusCode::UNAUTHORIZED);
+}
+
+// ---------------------------------------------------------------- storage
+
+impl TestApp {
+    async fn storage_status(&self, token: &str) -> Value {
+        let res = self
+            .request(Method::GET, "/storage/status", Some(token), None, &[])
+            .await;
+        assert_eq!(res.status, StatusCode::OK, "status: {:?}", res.json());
+        res.json()
+    }
+
+    /// Starts a scan and waits for it to finish; returns the final status.
+    async fn scan(&self, token: &str) -> Value {
+        let res = self
+            .request(Method::POST, "/storage/scan", Some(token), None, &[])
+            .await;
+        assert_eq!(res.status, StatusCode::ACCEPTED, "scan: {:?}", res.json());
+        let scan_id = res.json()["scan_id"].clone();
+
+        for _ in 0..200 {
+            let status = self.storage_status(token).await;
+            if status["scan"]["running"].is_null() && status["scan"]["last"]["id"] == scan_id {
+                return status;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+        panic!("scan {scan_id} did not finish");
+    }
+
+    async fn stored_path(&self, media_id: i64) -> std::path::PathBuf {
+        sqlx::query_scalar::<_, String>("select filepath from media where id = $1")
+            .bind(media_id as i32)
+            .fetch_one(&self.db)
+            .await
+            .unwrap()
+            .into()
+    }
+
+    async fn upload_one(&self, token: &str, name: &str, data: &[u8]) -> Value {
+        let res = self.upload_chunk(token, name, 0, 1, data).await;
+        assert_eq!(res.status, StatusCode::OK, "{name}: {:?}", res.json());
+        res.json()
+    }
+}
+
+fn set_age(path: &Path, age: std::time::Duration) {
+    std::fs::File::options()
+        .write(true)
+        .open(path)
+        .unwrap()
+        .set_modified(std::time::SystemTime::now() - age)
+        .unwrap();
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn integrity_scan_finds_damaged_files_and_reupload_repairs_them(pool: PgPool) {
+    let app = test_app(pool);
+    let (alice, _) = app.user("alice").await;
+    let (bob, _) = app.user("bob").await;
+
+    let (ok, damaged, missing, trashed) = (
+        png_variant(1),
+        png_variant(2),
+        png_variant(3),
+        png_variant(4),
+    );
+    let ok_id = app.upload_one(&alice, "ok.png", &ok).await["media_id"]
+        .as_i64()
+        .unwrap();
+    let damaged_id = app.upload_one(&alice, "damaged.png", &damaged).await["media_id"]
+        .as_i64()
+        .unwrap();
+    let missing_id = app.upload_one(&alice, "missing.png", &missing).await["media_id"]
+        .as_i64()
+        .unwrap();
+    let trashed_id = app.upload_one(&alice, "trashed.png", &trashed).await["media_id"]
+        .as_i64()
+        .unwrap();
+    app.upload_one(&bob, "bob.png", &png_variant(5)).await;
+    assert_eq!(
+        app.status(Method::DELETE, &format!("/media/{trashed_id}"), &alice)
+            .await,
+        StatusCode::NO_CONTENT
+    );
+
+    // Same size, one byte flipped: only the checksum can tell.
+    let damaged_path = app.stored_path(damaged_id).await;
+    let mut bytes = std::fs::read(&damaged_path).unwrap();
+    let last = bytes.len() - 1;
+    bytes[last] ^= 0xff;
+    std::fs::write(&damaged_path, &bytes).unwrap();
+    std::fs::remove_file(app.stored_path(missing_id).await).unwrap();
+    std::fs::remove_file(app.stored_path(trashed_id).await).unwrap();
+
+    let alice_dir = app.stored_path(ok_id).await.parent().unwrap().to_path_buf();
+    let orphan = alice_dir.join("left-behind.jpg");
+    std::fs::write(&orphan, b"stray").unwrap();
+    set_age(&orphan, std::time::Duration::from_secs(2 * 60 * 60));
+    // Too new to be an orphan (it could be an upload in progress), and hidden.
+    std::fs::write(alice_dir.join("just-written.jpg"), b"new").unwrap();
+    std::fs::write(alice_dir.join(".DS_Store"), b"mac").unwrap();
+    set_age(
+        &alice_dir.join(".DS_Store"),
+        std::time::Duration::from_secs(2 * 60 * 60),
+    );
+
+    // Before any scan: no results, and nothing is reported.
+    let status = app.storage_status(&alice).await;
+    assert!(status["scan"]["last"].is_null(), "{status}");
+    assert_eq!(status["issues"]["items"], json!([]));
+    assert_eq!(status["library"]["items"], 4);
+    assert!(
+        status["disk"]["total_bytes"].as_u64().unwrap() > 0,
+        "{status}"
+    );
+
+    // Only one scan at a time; a scan left running by a crash is cleared at startup.
+    sqlx::query("insert into integrity_scans default values")
+        .execute(&app.db)
+        .await
+        .unwrap();
+    assert_eq!(
+        app.status(Method::POST, "/storage/scan", &alice).await,
+        StatusCode::CONFLICT
+    );
+    let reset = crate::storage::services::IntegrityService::mark_interrupted(&app.db)
+        .await
+        .unwrap();
+    assert_eq!(reset, 1);
+
+    let status = app.scan(&alice).await;
+    let scan = &status["scan"]["last"];
+    assert_eq!(scan["status"], "completed", "{status}");
+    assert_eq!(scan["total"], 5, "every user's media is checked");
+    assert_eq!(scan["checked"], 5);
+    assert_eq!(status["scan"]["last_completed_at"], scan["finished_at"]);
+
+    let issues = &status["issues"];
+    assert_eq!(issues["missing"], 2, "{issues}");
+    assert_eq!(issues["corrupted"], 1, "{issues}");
+    assert_eq!(issues["orphan"], 1, "{issues}");
+    let summary: Vec<(String, Value, String, bool)> = issues["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| {
+            (
+                i["kind"].as_str().unwrap().to_string(),
+                i["media_id"].clone(),
+                i["name"].as_str().unwrap().to_string(),
+                i["in_trash"].as_bool().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        summary,
+        vec![
+            (
+                "corrupted".into(),
+                json!(damaged_id),
+                "damaged.png".into(),
+                false
+            ),
+            (
+                "missing".into(),
+                json!(missing_id),
+                "missing.png".into(),
+                false
+            ),
+            (
+                "missing".into(),
+                json!(trashed_id),
+                "trashed.png".into(),
+                true
+            ),
+            (
+                "orphan".into(),
+                Value::Null,
+                "left-behind.jpg".into(),
+                false
+            ),
+        ]
+    );
+    let detail = issues["items"][0]["detail"].as_str().unwrap();
+    assert!(detail.contains("checksum"), "{detail}");
+    let paths = serde_json::to_string(issues).unwrap();
+    assert!(
+        !paths.contains(&*alice_dir.to_string_lossy()),
+        "server paths stay private"
+    );
+
+    // Bob's files are fine and he never sees Alice's.
+    let bob_status = app.storage_status(&bob).await;
+    assert_eq!(bob_status["issues"]["items"], json!([]));
+    assert_eq!(bob_status["issues"]["missing"], 0);
+
+    // Bulk upload must not skip the damaged files as "already backed up".
+    let res = app
+        .request(
+            Method::POST,
+            "/media/check-hashes",
+            Some(&alice),
+            Some(
+                json!({ "hashes": [sha256_hex(&ok), sha256_hex(&damaged), sha256_hex(&missing)] }),
+            ),
+            &[],
+        )
+        .await;
+    assert_eq!(
+        res.json()["existing"],
+        json!([{ "hash": sha256_hex(&ok), "media_id": ok_id }])
+    );
+
+    // Uploading the same files again repairs them in place.
+    let res = app.upload_one(&alice, "damaged again.png", &damaged).await;
+    assert_eq!(res["media_id"], json!(damaged_id));
+    assert_eq!(res["duplicate"], true);
+    assert_eq!(res["repaired"], true, "{res}");
+    assert_eq!(res["message"], "Repaired the stored copy");
+    assert_eq!(std::fs::read(&damaged_path).unwrap(), damaged);
+
+    let res = app.upload_one(&alice, "missing.png", &missing).await;
+    assert_eq!(res["repaired"], true, "{res}");
+    assert_eq!(
+        std::fs::read(app.stored_path(missing_id).await).unwrap(),
+        missing
+    );
+
+    let res = app.upload_one(&alice, "trashed.png", &trashed).await;
+    assert_eq!(res["repaired"], true, "{res}");
+    assert_eq!(res["restored"], true, "{res}");
+
+    let res = app.upload_one(&alice, "ok.png", &ok).await;
+    assert_eq!(res["repaired"], false);
+    assert_eq!(res["message"], "Already backed up");
+
+    // The repaired items drop off the report straight away.
+    let status = app.storage_status(&alice).await;
+    assert_eq!(status["issues"]["missing"], 0, "{status}");
+    assert_eq!(status["issues"]["corrupted"], 0, "{status}");
+    assert_eq!(status["issues"]["orphan"], 1);
+
+    // Thumbnails still work for the repaired files.
+    assert_eq!(
+        app.status(
+            Method::GET,
+            &format!("/media/{damaged_id}/thumbnail"),
+            &alice
+        )
+        .await,
+        StatusCode::OK
+    );
+
+    // A fresh scan agrees; the stray file is reported until someone removes it.
+    let status = app.scan(&alice).await;
+    assert_eq!(status["issues"]["missing"], 0, "{status}");
+    assert_eq!(status["issues"]["corrupted"], 0);
+    assert_eq!(status["issues"]["orphan"], 1);
+    let scans: i64 = sqlx::query_scalar("select count(distinct scan_id) from integrity_issues")
+        .fetch_one(&app.db)
+        .await
+        .unwrap();
+    assert_eq!(scans, 1, "only the latest scan's issues are kept");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn permanently_deleted_media_is_not_reported(pool: PgPool) {
+    let app = test_app(pool);
+    let (alice, _) = app.user("alice").await;
+
+    let id = app.upload_one(&alice, "a.png", &png_variant(1)).await["media_id"]
+        .as_i64()
+        .unwrap();
+    std::fs::remove_file(app.stored_path(id).await).unwrap();
+    assert_eq!(app.scan(&alice).await["issues"]["missing"], 1);
+
+    app.status(Method::DELETE, &format!("/media/{id}"), &alice)
+        .await;
+    assert_eq!(
+        app.status(Method::DELETE, &format!("/media/{id}/permanent"), &alice)
+            .await,
+        StatusCode::NO_CONTENT
+    );
+
+    let status = app.storage_status(&alice).await;
+    assert_eq!(status["issues"]["missing"], 0, "{status}");
+    assert_eq!(status["issues"]["items"], json!([]));
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn uploads_are_refused_when_the_disk_is_nearly_full(pool: PgPool) {
+    let app = test_app_with_min_free(pool, u64::MAX / 2);
+    let (alice, _) = app.user("alice").await;
+
+    let res = app.upload_chunk(&alice, "a.png", 0, 1, &png_bytes()).await;
+    assert_eq!(
+        res.status,
+        StatusCode::INSUFFICIENT_STORAGE,
+        "{:?}",
+        res.json()
+    );
+    assert!(
+        res.json()["message"]
+            .as_str()
+            .unwrap()
+            .contains("storage space"),
+        "{:?}",
+        res.json()
+    );
+    assert!(files_under(app.upload_dir.path()).is_empty());
+
+    let status = app.storage_status(&alice).await;
+    assert_eq!(status["disk"]["uploads_blocked"], true, "{status}");
 }

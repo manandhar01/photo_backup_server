@@ -16,6 +16,7 @@ use crate::media::{
         FileService, MediaMetadataService, MediaService, PhotoService, TrashService, VideoService,
     },
 };
+use crate::storage::services::{DiskService, IntegrityService};
 use crate::user::{models::UserModel, services::UserService};
 
 /// Longest accepted client upload id.
@@ -33,9 +34,12 @@ enum UploadOutcome {
     },
     /// The user already has a file with the same SHA-256; the new copy was discarded.
     /// `restored`: that media was in the trash and has been taken out.
+    /// `repaired`: its stored file was missing or damaged and the new copy
+    /// replaced it.
     Duplicate {
         media_id: i32,
         restored: bool,
+        repaired: bool,
     },
 }
 
@@ -65,6 +69,12 @@ impl UploadService {
     ) -> Result<Json<UploadResponseDto>, AppError> {
         let upload = Self::parse_multipart(multipart).await?;
 
+        DiskService::ensure_space(
+            &state.upload_dir,
+            upload.chunk_data.len() as u64,
+            state.min_free_bytes,
+        )?;
+
         let user_dir = UserService::create_user_directory(&state.upload_dir, user).await?;
         let session_key = FileService::upload_session_key(
             &upload.original_file_name,
@@ -89,9 +99,14 @@ impl UploadService {
             media_id: None,
             duplicate: false,
             restored: false,
+            repaired: false,
         };
 
-        if Self::is_upload_complete(&temp_dir, upload.total_chunks).await? {
+        if let Some(file_size) = Self::complete_upload_size(&temp_dir, upload.total_chunks).await? {
+            // Assembly writes a second copy of the file. Refusing here keeps the
+            // chunks, so resending the last chunk finishes once space is freed.
+            DiskService::ensure_space(&state.upload_dir, file_size, state.min_free_bytes)?;
+
             // Claim the assembly atomically: only one concurrent request wins the rename.
             let assembling_dir = user_dir
                 .join("temp")
@@ -119,16 +134,22 @@ impl UploadService {
                         response.file_id = Some(file_name);
                         response.media_id = Some(media_id);
                     }
-                    Ok(UploadOutcome::Duplicate { media_id, restored }) => {
+                    Ok(UploadOutcome::Duplicate {
+                        media_id,
+                        restored,
+                        repaired,
+                    }) => {
+                        // Gone already if it was used for the repair.
                         let _ = fs::remove_file(&final_path).await;
-                        response.message = if restored {
-                            "Restored from trash".into()
-                        } else {
-                            "Already backed up".into()
+                        response.message = match (repaired, restored) {
+                            (true, _) => "Repaired the stored copy".into(),
+                            (false, true) => "Restored from trash".into(),
+                            (false, false) => "Already backed up".into(),
                         };
                         response.media_id = Some(media_id);
                         response.duplicate = true;
                         response.restored = restored;
+                        response.repaired = repaired;
                     }
                     Err(e) => {
                         let _ = fs::remove_file(&final_path).await;
@@ -234,11 +255,16 @@ impl UploadService {
         })
     }
 
+    /// The assembled file's size once every chunk has arrived, else `None`.
     /// Only valid `chunk_{0..total}` files are ever written to the temp dir, so
     /// counting them is enough to know every chunk has arrived.
-    async fn is_upload_complete(temp_dir: &Path, total_chunks: usize) -> Result<bool, AppError> {
+    async fn complete_upload_size(
+        temp_dir: &Path,
+        total_chunks: usize,
+    ) -> Result<Option<u64>, AppError> {
         let mut entries = fs::read_dir(temp_dir).await?;
         let mut count = 0;
+        let mut size = 0;
 
         while let Some(entry) = entries.next_entry().await? {
             let name = entry.file_name();
@@ -246,10 +272,11 @@ impl UploadService {
 
             if name.starts_with("chunk_") && !name.ends_with(".part") {
                 count += 1;
+                size += entry.metadata().await.map(|m| m.len()).unwrap_or(0);
             }
         }
 
-        Ok(count == total_chunks)
+        Ok((count == total_chunks).then_some(size))
     }
 
     async fn finalize_upload(
@@ -281,6 +308,9 @@ impl UploadService {
                     }
                 );
 
+                let repaired =
+                    Self::repair_if_damaged(state, user, existing, final_path, &metadata).await?;
+
                 // Uploading a trashed file again means the user wants it back.
                 let restored =
                     in_trash && TrashService::restore(&state.db, existing, user.id).await?;
@@ -288,6 +318,7 @@ impl UploadService {
                 return Ok(UploadOutcome::Duplicate {
                     media_id: existing,
                     restored,
+                    repaired,
                 });
             }
         }
@@ -359,6 +390,54 @@ impl UploadService {
         }
 
         Ok(UploadOutcome::Created { media_id: media.id })
+    }
+
+    /// If the stored copy of `media_id` is missing or no longer matches its
+    /// recorded size and hash, moves the newly uploaded identical file
+    /// (`new_file`) into its place. Returns whether it did.
+    async fn repair_if_damaged(
+        state: &AppState,
+        user: &UserModel,
+        media_id: i32,
+        new_file: &Path,
+        metadata: &MediaMetadataModel,
+    ) -> Result<bool, AppError> {
+        let existing = MediaService::check_media_access(&state.db, media_id, user.id).await?;
+        let stored = PathBuf::from(&existing.filepath);
+
+        let Some(problem) =
+            IntegrityService::check_file(stored.clone(), metadata.size, metadata.hash.clone())
+                .await
+        else {
+            return Ok(false);
+        };
+
+        tracing::warn!(
+            "Repairing media {media_id} from a re-upload: {}",
+            problem.detail
+        );
+
+        if let Some(parent) = stored.parent() {
+            fs::create_dir_all(parent).await?;
+        }
+        // Same folder, so this is a rename on one filesystem: never a
+        // half-written file in place of the old one.
+        fs::rename(new_file, &stored).await?;
+
+        // The thumbnail and preview may have been made from the damaged copy.
+        for derived in [
+            FileService::thumbnail_path(&state.upload_dir, user, &existing.filename),
+            FileService::preview_path(&state.upload_dir, user, &existing.filename),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            let _ = fs::remove_file(derived).await;
+        }
+
+        IntegrityService::clear_media_issues(&state.db, media_id).await?;
+
+        Ok(true)
     }
 
     async fn assemble_file(
