@@ -71,6 +71,12 @@ pub async fn get_storage_status(
 
 async fn backup_status(state: &AppState) -> Result<BackupStatusDto, AppError> {
     let interval = state.backup.as_ref().and_then(|c| c.interval);
+
+    // Read in the order a run moves through (running, then finished), so a
+    // backup finishing between the queries can't show as finished in `last`
+    // while missing from `last_success_at`.
+    let running = BackupService::running(&state.db).await?;
+    let last = BackupService::last_finished(&state.db).await?;
     let last_success_at = BackupService::last_success_at(&state.db).await?;
 
     let overdue = match (&state.backup, interval) {
@@ -84,8 +90,8 @@ async fn backup_status(state: &AppState) -> Result<BackupStatusDto, AppError> {
     Ok(BackupStatusDto {
         configured: state.backup.is_some(),
         interval_hours: interval.map(|d| d.as_secs() / 3600),
-        running: BackupService::running(&state.db).await?,
-        last: BackupService::last_finished(&state.db).await?,
+        running,
+        last,
         last_success_at,
         overdue,
     })
