@@ -24,6 +24,7 @@ impl AuthService {
             sub: id,
             exp: expiration,
             refresh: false,
+            jti: uuid::Uuid::new_v4().to_string(),
         };
 
         let secret = get_jwt_secret();
@@ -46,6 +47,7 @@ impl AuthService {
             sub: id,
             exp: expiration,
             refresh: true,
+            jti: uuid::Uuid::new_v4().to_string(),
         };
 
         let secret = get_jwt_secret();

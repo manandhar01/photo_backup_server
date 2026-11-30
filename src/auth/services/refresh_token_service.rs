@@ -44,34 +44,34 @@ impl RefreshTokenService {
         if let (Some(token), Some(expires_at)) =
             (current_refresh_token, current_refresh_token_expires_at)
         {
-            if Self::is_refresh_token_black_listed(pool, &token, user.id)
-                .await
-                .map_err(|_| AppError::InternalServerError("Something went wrong".into()))?
-            {
-                return Err(AppError::Unauthorized("Invalid credentials".into()));
+            // The unique index on refresh_token makes this insert the single, atomic check:
+            // if the token was already used, the insert conflicts and the refresh is refused.
+            match Self::black_list_refresh_token(pool, user.id, &token, expires_at).await {
+                Ok(_) => {}
+                Err(sqlx::Error::Database(e)) if e.code().as_deref() == Some("23505") => {
+                    tracing::warn!("Refresh token reuse detected for user {}", user.id);
+                    return Err(AppError::Unauthorized("Invalid credentials".into()));
+                }
+                Err(e) => return Err(e.into()),
             }
-
-            let _blacklisted = Self::black_list_refresh_token(pool, user.id, &token, expires_at)
-                .await
-                .map_err(|_| AppError::InternalServerError("Something went wrong".into()))?;
         }
 
         Ok(new_refresh_token)
     }
 
-    async fn is_refresh_token_black_listed(
+    /// Marks the refresh token as used so it can never be exchanged again.
+    /// Revoking a token that is already used is not an error.
+    pub async fn revoke(
         pool: &PgPool,
+        user: &UserModel,
         token: &str,
-        user_id: i32,
-    ) -> Result<bool, sqlx::Error> {
-        let record = sqlx::query_as!(
-            RefreshTokenModel,
-            r#"select * from refresh_tokens where deleted_at is null and user_id = $1 and refresh_token = $2"#,
-            user_id,
-            token
-        ).fetch_optional(pool).await?;
-
-        Ok(record.is_some())
+        expires_at: DateTime<Utc>,
+    ) -> Result<(), AppError> {
+        match Self::black_list_refresh_token(pool, user.id, token, expires_at).await {
+            Ok(_) => Ok(()),
+            Err(sqlx::Error::Database(e)) if e.code().as_deref() == Some("23505") => Ok(()),
+            Err(e) => Err(e.into()),
+        }
     }
 
     async fn black_list_refresh_token(

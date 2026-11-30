@@ -23,8 +23,48 @@ pub fn get_refresh_token_expiry() -> i64 {
 
     let default_value = 2 * 24 * 60 * 60;
 
-    env::var("JWT_VALIDITY")
+    env::var("JWT_REFRESH_VALIDITY")
         .unwrap_or_else(|_| format!("{default_value}"))
         .parse::<i64>()
         .unwrap_or(default_value)
+}
+
+pub fn get_upload_dir() -> std::path::PathBuf {
+    env::var("UPLOAD_DIR")
+        .ok()
+        .filter(|v| !v.trim().is_empty())
+        .unwrap_or_else(|| "./uploads".to_string())
+        .into()
+}
+
+pub fn get_max_chunk_bytes() -> usize {
+    let default_value = 16 * 1024 * 1024;
+
+    env::var("MAX_CHUNK_BYTES")
+        .ok()
+        .and_then(|v| v.parse::<usize>().ok())
+        .unwrap_or(default_value)
+}
+
+pub fn get_frontend_origins() -> Vec<String> {
+    env::var("FRONTEND_ORIGIN")
+        .unwrap_or_default()
+        .split(',')
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn refresh_expiry_reads_refresh_variable() {
+        // SAFETY: single test touching these vars; edition 2021 allows set_var.
+        env::set_var("JWT_VALIDITY", "60");
+        env::set_var("JWT_REFRESH_VALIDITY", "12345");
+        assert_eq!(get_refresh_token_expiry(), 12345);
+        assert_eq!(get_access_token_expiry(), 60);
+    }
 }

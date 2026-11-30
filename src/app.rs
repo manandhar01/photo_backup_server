@@ -1,9 +1,13 @@
-use axum::Router;
+use axum::{
+    http::{header, HeaderValue, Method},
+    Router,
+};
 use sqlx::{postgres::PgPoolOptions, PgPool};
-use std::sync::Arc;
+use std::{path::PathBuf, sync::Arc};
 use tower_http::cors::CorsLayer;
 
 use crate::auth::routes::auth_routes;
+use crate::config::{get_frontend_origins, get_upload_dir};
 use crate::media::routes::media_routes;
 use crate::test::routes::test_routes;
 use crate::user::routes::user_routes;
@@ -11,6 +15,7 @@ use crate::user::routes::user_routes;
 #[derive(Debug, Clone)]
 pub struct AppState {
     pub db: PgPool,
+    pub upload_dir: PathBuf,
 }
 
 pub async fn create_app() -> Router {
@@ -21,32 +26,114 @@ pub async fn create_app() -> Router {
         .await
     {
         Ok(pool) => {
-            println!("Connection to the database is successful!");
+            tracing::info!("Connection to the database is successful");
             pool
         }
         Err(err) => {
-            println!("Failed to connect to the database: {err}");
+            tracing::error!("Failed to connect to the database: {err}");
             std::process::exit(1)
         }
     };
 
-    let app_state = Arc::new(AppState { db: pool.clone() });
+    let state = Arc::new(AppState {
+        db: pool,
+        upload_dir: get_upload_dir(),
+    });
 
-    // let frontend_origin =
-    //     std::env::var("FRONTEND_ORIGIN").unwrap_or("http://localhost:3000".to_string());
-    // let allowed_origins = [frontend_origin.parse().unwrap()];
-    //
-    // let cors = CorsLayer::new()
-    //     .allow_origin(allowed_origins)
-    //     .allow_methods(Any)
-    //     .allow_headers(Any);
+    build_router(state).layer(cors_layer())
+}
 
-    let cors = CorsLayer::very_permissive();
-
+pub fn build_router(state: Arc<AppState>) -> Router {
     Router::new()
         .merge(test_routes())
-        .merge(auth_routes(app_state.clone()))
-        .merge(user_routes(app_state.clone()))
-        .merge(media_routes(app_state.clone()))
-        .layer(cors)
+        .merge(auth_routes(state.clone()))
+        .merge(user_routes(state.clone()))
+        .merge(media_routes(state))
+}
+
+pub(crate) fn cors_layer() -> CorsLayer {
+    let origins: Vec<HeaderValue> = get_frontend_origins()
+        .iter()
+        .filter_map(|origin| match origin.parse() {
+            Ok(value) => Some(value),
+            Err(_) => {
+                tracing::warn!("Ignoring invalid FRONTEND_ORIGIN entry: {origin}");
+                None
+            }
+        })
+        .collect();
+
+    if origins.is_empty() {
+        tracing::warn!("FRONTEND_ORIGIN is not set; CORS allows any origin");
+        return CorsLayer::very_permissive();
+    }
+
+    // Headers are listed explicitly: browsers never let a "*" allow-list cover
+    // Authorization, so every authenticated request would fail its preflight.
+    CorsLayer::new()
+        .allow_origin(origins)
+        .allow_methods([Method::GET, Method::POST, Method::DELETE, Method::OPTIONS])
+        .allow_headers([header::AUTHORIZATION, header::CONTENT_TYPE, header::RANGE])
+        .expose_headers([
+            header::CONTENT_RANGE,
+            header::ACCEPT_RANGES,
+            header::CONTENT_LENGTH,
+        ])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::{body::Body, http::Request, routing::post};
+    use tower::ServiceExt;
+
+    #[tokio::test]
+    async fn allow_list_cors_permits_authorized_requests() {
+        std::env::set_var(
+            "FRONTEND_ORIGIN",
+            "http://localhost:3000, https://photos.example.com",
+        );
+
+        let app = Router::new()
+            .route("/media/list", post(|| async { "ok" }))
+            .layer(cors_layer());
+
+        let preflight = Request::builder()
+            .method(Method::OPTIONS)
+            .uri("/media/list")
+            .header(header::ORIGIN, "https://photos.example.com")
+            .header(header::ACCESS_CONTROL_REQUEST_METHOD, "POST")
+            .header(
+                header::ACCESS_CONTROL_REQUEST_HEADERS,
+                "authorization,content-type",
+            )
+            .body(Body::empty())
+            .unwrap();
+        let res = app.clone().oneshot(preflight).await.unwrap();
+        let headers = res.headers();
+
+        assert_eq!(
+            headers[header::ACCESS_CONTROL_ALLOW_ORIGIN],
+            "https://photos.example.com"
+        );
+        let allowed = headers[header::ACCESS_CONTROL_ALLOW_HEADERS]
+            .to_str()
+            .unwrap()
+            .to_lowercase();
+        assert!(allowed.contains("authorization"), "{allowed}");
+        assert!(allowed.contains("content-type"), "{allowed}");
+
+        let other = Request::builder()
+            .method(Method::OPTIONS)
+            .uri("/media/list")
+            .header(header::ORIGIN, "https://evil.example.com")
+            .header(header::ACCESS_CONTROL_REQUEST_METHOD, "POST")
+            .body(Body::empty())
+            .unwrap();
+        let res = app.oneshot(other).await.unwrap();
+        assert!(res
+            .headers()
+            .get(header::ACCESS_CONTROL_ALLOW_ORIGIN)
+            .is_none());
+    }
 }

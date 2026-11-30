@@ -1,8 +1,6 @@
 use chrono::Utc;
 use sqlx::PgPool;
-use std::fs::create_dir_all;
-use std::path::Path;
-use uuid::Uuid;
+use std::path::{Path, PathBuf};
 
 use crate::auth::services::AuthService;
 use crate::errors::app_error::AppError;
@@ -45,16 +43,6 @@ impl UserService {
         .await
     }
 
-    pub async fn find_user_by_uuid(pool: &PgPool, uuid: Uuid) -> sqlx::Result<Option<UserModel>> {
-        sqlx::query_as!(
-            UserModel,
-            r#"select * from users where uuid = $1 and deleted_at is null"#,
-            uuid
-        )
-        .fetch_optional(pool)
-        .await
-    }
-
     pub async fn find_user_by_id(pool: &PgPool, user_id: i32) -> sqlx::Result<Option<UserModel>> {
         sqlx::query_as!(
             UserModel,
@@ -71,7 +59,7 @@ impl UserService {
 
         sqlx::query_as!(
             UserModel,
-            r#"update users set deleted_at = $1, updated_at = $1, updated_by = $2 where id = $3 returning *"#,
+            r#"update users set deleted_at = $1, updated_at = $1, updated_by = $2 where id = $3 and deleted_at is null returning *"#,
             now,
             actor_id,
             user_id
@@ -80,16 +68,21 @@ impl UserService {
         .await
     }
 
-    pub async fn create_user_directory(user: &UserModel) -> Result<(), AppError> {
-        let user_dir = format!("./uploads/{}", user.uuid);
-        let path = Path::new(&user_dir);
+    pub fn user_dir(upload_dir: &Path, user: &UserModel) -> PathBuf {
+        upload_dir.join(user.uuid.to_string())
+    }
 
-        if !path.exists() {
-            create_dir_all(&user_dir).map_err(|_| {
-                AppError::InternalServerError("Failed to create user directory".to_string())
-            })?;
-        }
+    pub async fn create_user_directory(
+        upload_dir: &Path,
+        user: &UserModel,
+    ) -> Result<PathBuf, AppError> {
+        let user_dir = Self::user_dir(upload_dir, user);
 
-        Ok(())
+        tokio::fs::create_dir_all(&user_dir).await.map_err(|e| {
+            tracing::error!("Failed to create user directory: {e}");
+            AppError::InternalServerError("Failed to create user directory".to_string())
+        })?;
+
+        Ok(user_dir)
     }
 }

@@ -1,11 +1,15 @@
 use chrono::Utc;
 
 use crate::auth::services::AuthService;
+use crate::errors::app_error::AppError;
 use crate::media::{
     dtos::{MediaListPayloadDto, MediaListResponseDto, MediaListRow, PaginationMetadataDto},
     models::MediaModel,
 };
 use crate::user::models::UserModel;
+
+const DEFAULT_PAGE_SIZE: i64 = 20;
+const MAX_PAGE_SIZE: i64 = 100;
 
 pub struct MediaService {}
 
@@ -38,11 +42,21 @@ impl MediaService {
 
     pub async fn media_list(
         pool: &sqlx::PgPool,
+        user_id: i32,
         payload: MediaListPayloadDto,
-    ) -> Result<MediaListResponseDto, sqlx::Error> {
-        let limit = payload.limit.unwrap_or(20);
+    ) -> Result<MediaListResponseDto, AppError> {
+        let limit = payload.limit.unwrap_or(DEFAULT_PAGE_SIZE);
         let offset = payload.offset.unwrap_or(0);
-        let user_id = AuthService::id();
+
+        if !(1..=MAX_PAGE_SIZE).contains(&limit) {
+            return Err(AppError::BadRequest(format!(
+                "limit must be between 1 and {MAX_PAGE_SIZE}"
+            )));
+        }
+
+        if offset < 0 {
+            return Err(AppError::BadRequest("offset must not be negative".into()));
+        }
 
         let media = sqlx::query_as!(
             MediaListRow,
@@ -54,33 +68,22 @@ impl MediaService {
         .fetch_all(pool)
         .await?;
 
-        let total = sqlx::query_scalar!(r#"select count(*) from media where deleted_at is null"#)
-            .fetch_one(pool)
-            .await?
-            .unwrap_or(0);
+        let total = sqlx::query_scalar!(
+            r#"select count(*) from media where deleted_at is null and user_id = $1"#,
+            user_id
+        )
+        .fetch_one(pool)
+        .await?
+        .unwrap_or(0);
 
-        let response = MediaListResponseDto {
+        Ok(MediaListResponseDto {
             data: media,
             pagination: PaginationMetadataDto {
                 limit,
                 offset,
                 total,
             },
-        };
-
-        Ok(response)
-    }
-
-    pub async fn media_detail(pool: &sqlx::PgPool, id: i32) -> Result<MediaModel, sqlx::Error> {
-        let media = sqlx::query_as!(
-            MediaModel,
-            r#"select * from media where deleted_at is null and id = $1"#,
-            id
-        )
-        .fetch_one(pool)
-        .await?;
-
-        Ok(media)
+        })
     }
 
     pub async fn check_media_access(
@@ -98,5 +101,40 @@ impl MediaService {
         .await?;
 
         Ok(media)
+    }
+
+    /// The user's live media whose file has this SHA-256, if any.
+    pub async fn find_by_hash(
+        pool: &sqlx::PgPool,
+        user_id: i32,
+        hash: &str,
+    ) -> Result<Option<i32>, sqlx::Error> {
+        sqlx::query_scalar!(
+            r#"select m.id from media m join media_metadata mm on mm.media_id = m.id where m.user_id = $1 and m.deleted_at is null and mm.deleted_at is null and mm.hash = $2 order by m.id limit 1"#,
+            user_id,
+            hash
+        )
+        .fetch_optional(pool)
+        .await
+    }
+
+    /// Marks the media deleted; returns false if it was not found or already deleted.
+    pub async fn soft_delete(
+        pool: &sqlx::PgPool,
+        id: i32,
+        user_id: i32,
+    ) -> Result<bool, sqlx::Error> {
+        let actor_id = AuthService::id();
+
+        let result = sqlx::query!(
+            r#"update media set deleted_at = now(), updated_at = now(), updated_by = $3 where id = $1 and user_id = $2 and deleted_at is null"#,
+            id,
+            user_id,
+            actor_id
+        )
+        .execute(pool)
+        .await?;
+
+        Ok(result.rows_affected() == 1)
     }
 }

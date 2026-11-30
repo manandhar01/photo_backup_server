@@ -41,6 +41,14 @@ impl From<AppError> for ErrorResponseDto {
                 ErrorResponseDto::new(StatusCode::UNAUTHORIZED, message)
             }
             AppError::NotFound(message) => ErrorResponseDto::new(StatusCode::NOT_FOUND, message),
+            AppError::Conflict(message) => ErrorResponseDto::new(StatusCode::CONFLICT, message),
+            AppError::PayloadTooLarge(message) => {
+                ErrorResponseDto::new(StatusCode::PAYLOAD_TOO_LARGE, message)
+            }
+            AppError::RangeNotSatisfiable(size) => ErrorResponseDto::new(
+                StatusCode::RANGE_NOT_SATISFIABLE,
+                format!("Range not satisfiable for size {size}"),
+            ),
             AppError::InternalServerError(message) => {
                 ErrorResponseDto::new(StatusCode::INTERNAL_SERVER_ERROR, message)
             }

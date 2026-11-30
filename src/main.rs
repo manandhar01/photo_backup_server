@@ -4,6 +4,8 @@ use std::env;
 use tokio::net::TcpListener;
 use tracing_subscriber::EnvFilter;
 
+#[cfg(test)]
+mod api_tests;
 mod app;
 mod auth;
 mod config;

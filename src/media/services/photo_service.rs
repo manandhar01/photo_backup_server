@@ -5,12 +5,12 @@ use imageinfo::ImageInfo;
 use std::{
     fs::{self, File},
     io::Seek,
-    path::Path,
+    path::PathBuf,
     str::FromStr,
 };
 
+use crate::errors::app_error::AppError;
 use crate::media::models::MediaMetadataModel;
-use crate::user::models::UserModel;
 
 pub struct PhotoService {}
 
@@ -18,7 +18,7 @@ impl PhotoService {
     pub fn extract_photo_metadata(path: &str, metadata: &mut MediaMetadataModel) {
         let file = match File::open(path) {
             Ok(file) => file,
-            Err(e) => return eprintln!("{e}"),
+            Err(e) => return tracing::warn!("Failed to open {path}: {e}"),
         };
 
         let mut bufreader = std::io::BufReader::new(file);
@@ -29,14 +29,14 @@ impl PhotoService {
                 metadata.height = Some(info.size.height as i32);
             }
             Err(e) => {
-                eprintln!("{e}");
+                tracing::debug!("Photo metadata: {e}");
             }
         }
 
         match bufreader.rewind() {
             Ok(_) => {}
             Err(e) => {
-                eprintln!("{e}");
+                tracing::debug!("Photo metadata: {e}");
             }
         }
 
@@ -86,34 +86,40 @@ impl PhotoService {
                 }
             }
             Err(e) => {
-                eprintln!("{e}");
+                tracing::debug!("Photo metadata: {e}");
             }
         }
     }
 
+    /// Decodes and resizes on a blocking thread; returns the thumbnail path.
     pub async fn generate_photo_thumbnail(
         filepath: &str,
-        filename: &str,
+        thumbnail_path: PathBuf,
         max_width: u32,
-        user: &UserModel,
-    ) -> Result<String, Box<dyn std::error::Error>> {
-        let output_path = format!("./uploads/{}/thumbnails", user.uuid);
-        fs::create_dir_all(&output_path)?;
+    ) -> Result<PathBuf, AppError> {
+        let filepath = filepath.to_string();
 
-        let stem = Path::new(filename)
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .ok_or("Invalid filename")?;
+        tokio::task::spawn_blocking(move || -> Result<PathBuf, AppError> {
+            if let Some(parent) = thumbnail_path.parent() {
+                fs::create_dir_all(parent)?;
+            }
 
-        let thumbnail_path = format!("{output_path}/{stem}.webp");
+            let img = image::open(&filepath).map_err(|e| {
+                tracing::warn!("Failed to open image {filepath}: {e}");
+                AppError::InternalServerError("Failed to generate thumbnail".into())
+            })?;
 
-        let img = image::open(filepath)?;
+            img.resize(max_width, max_width, FilterType::Lanczos3)
+                .save(&thumbnail_path)
+                .map_err(|e| {
+                    tracing::warn!("Failed to save thumbnail: {e}");
+                    AppError::InternalServerError("Failed to generate thumbnail".into())
+                })?;
 
-        let thumbnail = img.resize(max_width, max_width, FilterType::Lanczos3);
-
-        thumbnail.save(&thumbnail_path)?;
-
-        Ok(thumbnail_path)
+            Ok(thumbnail_path)
+        })
+        .await
+        .map_err(|_| AppError::internal())?
     }
 
     fn parse_exif_datetime(dt_str: &str) -> Option<NaiveDateTime> {

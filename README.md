@@ -9,7 +9,10 @@ downloads, media metadata, thumbnails, and video streaming over a JSON API.
   tokens, and login activity tracking
 - **Uploads and downloads**: chunked transfers, so large files don't need a single request
 - **Metadata**: EXIF data for photos and ffprobe data for videos
-- **Thumbnails**: WebP thumbnails for photos and videos, generated on first request
+- **Duplicate detection**: re-uploading a file you already have stores nothing new
+- **Thumbnails**: WebP thumbnails for photos and videos, generated at upload and regenerated on
+  request if missing. Videos get an animated preview when ffmpeg is built with `libwebp`,
+  otherwise a still frame
 - **Streaming**: stream videos instead of downloading them in full
 - **Paginated listing** of each user's media
 
@@ -25,16 +28,23 @@ PostgreSQL · jsonwebtoken · ffmpeg
 | `POST` | `/auth/register` | Create an account |
 | `POST` | `/auth/login` | Log in and receive tokens |
 | `POST` | `/auth/refresh-tokens` | Exchange a refresh token for new tokens |
+| `POST` | `/auth/logout` | Revoke the refresh token sent as the bearer token (`204`) |
 | `GET` | `/auth/verify` | Check an access token |
 | `GET` | `/user/self` | Current user |
-| `POST` | `/media` | Upload a chunk |
+| `POST` | `/media` | Upload a chunk (multipart: `fileName`, `chunkNumber`, `totalChunks`, `chunk`) |
 | `POST` | `/media/list` | List media with pagination |
 | `GET` | `/media/{id}` | Media details and metadata |
-| `POST` | `/media/{id}/download` | Download a chunk |
+| `DELETE` | `/media/{id}` | Delete media and its stored file and thumbnail (`204`) |
+| `POST` | `/media/{id}/download` | Download a chunk (`chunk_size` up to 8 MiB, `offset`) |
 | `GET` | `/media/{id}/thumbnail` | Get or generate a thumbnail |
-| `GET` | `/media/{id}/stream` | Stream a video |
+| `GET` | `/media/{id}/stream` | Stream a video (supports `Range: bytes=a-b`, `a-`, `-n`) |
 
-All `/media` and `/user` routes need an access token.
+All `/media` and `/user` routes need an access token. Media routes only return the caller's own
+media; anything else is `404`. `/media/list` takes `limit` (1–100, default 20) and `offset`.
+
+When the last chunk of an upload arrives, the response includes `media_id`. If the user already
+has a file with the same SHA-256, the new copy is discarded and the response has
+`"duplicate": true` with the existing `media_id`.
 
 ## Running locally
 
@@ -48,4 +58,27 @@ cargo run
 ```
 
 For development with auto-reload, install `cargo-watch` and run `cargo start:dev`.
-Uploaded files are stored under `./uploads`.
+Uploaded files are stored under `UPLOAD_DIR` (default `./uploads`).
+
+### Configuration
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `PORT` | `3000` | Listen port |
+| `DATABASE_URL` | — | Postgres connection string (also needed at compile time for SQLx macros) |
+| `JWT_SECRET` | — | Signing secret for tokens |
+| `JWT_VALIDITY` | `3600` | Access token lifetime, seconds |
+| `JWT_REFRESH_VALIDITY` | `172800` | Refresh token lifetime, seconds |
+| `UPLOAD_DIR` | `./uploads` | Storage root for uploads and thumbnails |
+| `MAX_CHUNK_BYTES` | `16777216` | Max size of one upload chunk |
+| `FRONTEND_ORIGIN` | any origin | Comma-separated CORS allow-list |
+
+## Tests
+
+```bash
+cargo test
+```
+
+The API tests use `#[sqlx::test]`, which creates a fresh database per test, so `DATABASE_URL`
+must point at a Postgres server where the user can create databases. The video test runs only
+when `ffmpeg` is on `PATH` and is skipped otherwise.
