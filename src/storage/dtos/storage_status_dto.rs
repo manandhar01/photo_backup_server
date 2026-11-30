@@ -10,6 +10,34 @@ pub struct StorageStatusDto {
     pub scan: ScanStatusDto,
     /// The caller's problems found by the latest completed scan.
     pub issues: IssuesDto,
+    pub backup: BackupStatusDto,
+}
+
+#[derive(Debug, Serialize)]
+pub struct BackupStatusDto {
+    /// False when BACKUP_DIR is not set: no backups are made.
+    pub configured: bool,
+    /// Hours between scheduled backups; null when they only run by hand.
+    pub interval_hours: Option<u64>,
+    pub running: Option<BackupRunDto>,
+    /// The most recent backup that finished (completed or failed).
+    pub last: Option<BackupRunDto>,
+    pub last_success_at: Option<DateTime<Utc>>,
+    /// Scheduled backups are on and none has succeeded for twice the interval.
+    pub overdue: bool,
+}
+
+#[derive(Debug, Serialize)]
+pub struct BackupRunDto {
+    pub id: i32,
+    /// running | completed | failed
+    pub status: String,
+    pub started_at: DateTime<Utc>,
+    pub finished_at: Option<DateTime<Utc>>,
+    pub files_copied: i32,
+    pub bytes_copied: i64,
+    pub files_removed: i32,
+    pub error: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -76,4 +104,9 @@ pub struct IntegrityIssueDto {
 #[derive(Debug, Serialize)]
 pub struct StartScanResponseDto {
     pub scan_id: i32,
+}
+
+#[derive(Debug, Serialize)]
+pub struct StartBackupResponseDto {
+    pub backup_id: i32,
 }

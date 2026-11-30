@@ -8,8 +8,9 @@ use tower_http::cors::CorsLayer;
 
 use crate::album::routes::album_routes;
 use crate::auth::routes::auth_routes;
+use crate::backup::services::{BackupConfig, BackupService};
 use crate::config::{
-    get_frontend_origins, get_integrity_scan_interval, get_min_free_bytes,
+    get_backup_config, get_frontend_origins, get_integrity_scan_interval, get_min_free_bytes,
     get_trash_retention_days, get_upload_dir, get_upload_temp_ttl,
 };
 use crate::media::routes::media_routes;
@@ -28,6 +29,8 @@ pub struct AppState {
     pub min_free_bytes: u64,
     /// Time between scheduled integrity scans; `None` turns them off.
     pub integrity_scan_interval: Option<Duration>,
+    /// `None` when BACKUP_DIR is not set.
+    pub backup: Option<BackupConfig>,
 }
 
 pub async fn create_app() -> Router {
@@ -53,6 +56,7 @@ pub async fn create_app() -> Router {
         trash_retention_days: get_trash_retention_days(),
         min_free_bytes: get_min_free_bytes(),
         integrity_scan_interval: get_integrity_scan_interval(),
+        backup: get_backup_config(),
     });
 
     // Must run before a scan can start, or a scan stopped by the last
@@ -61,6 +65,11 @@ pub async fn create_app() -> Router {
         Ok(0) => {}
         Ok(n) => tracing::warn!("Marked {n} interrupted integrity scan(s) as failed"),
         Err(e) => tracing::error!("Could not reset interrupted integrity scans: {e}"),
+    }
+    match BackupService::mark_interrupted(&state.db).await {
+        Ok(0) => {}
+        Ok(n) => tracing::warn!("Marked {n} interrupted backup(s) as failed"),
+        Err(e) => tracing::error!("Could not reset interrupted backups: {e}"),
     }
 
     // Started here rather than in build_router so tests don't spawn them.
@@ -72,6 +81,20 @@ pub async fn create_app() -> Router {
     );
     if let Some(interval) = state.integrity_scan_interval {
         IntegrityService::spawn_scheduler(state.db.clone(), state.upload_dir.clone(), interval);
+    }
+    match &state.backup {
+        Some(config) => {
+            tracing::info!("Backups go to {}", config.dir.display());
+            if let Some(interval) = config.interval {
+                BackupService::spawn_scheduler(
+                    state.db.clone(),
+                    state.upload_dir.clone(),
+                    config.clone(),
+                    interval,
+                );
+            }
+        }
+        None => tracing::warn!("BACKUP_DIR is not set: the server is not backing itself up"),
     }
 
     build_router(state).layer(cors_layer())

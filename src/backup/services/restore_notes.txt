@@ -1,0 +1,40 @@
+Photo Backup server: how to restore from this backup
+====================================================
+
+This folder holds:
+
+  db/photo_backup-<time>.dump   copies of the database (PostgreSQL custom
+                                format), newest last; pick the latest
+  files/                        a copy of the server's upload folder
+  removed/<date>/               files deleted from the library on that
+                                date, and earlier copies of files that
+                                changed on disk that day, kept for a while
+                                in case it was a mistake or damage
+
+To restore onto a new or repaired server:
+
+1. Stop the photo backup server.
+
+2. Restore the database into an empty database (create it first if
+   needed). Use the newest dump unless you need an older state:
+
+     createdb photo_backup
+     pg_restore --no-owner --dbname "$DATABASE_URL" db/photo_backup-<time>.dump
+
+   To overwrite an existing database instead, add --clean --if-exists.
+
+   If the new server runs an older PostgreSQL than the one backed up,
+   pg_restore may report errors like 'unrecognized configuration
+   parameter "transaction_timeout"' and exit with an error. Those
+   settings are optional: the data is restored. Any other error is real.
+
+3. Copy the files back to the server's UPLOAD_DIR (the same path it used
+   before: the database records each file's path):
+
+     rsync -a files/ /path/to/UPLOAD_DIR/
+
+4. Start the server, sign in, and run "Check now" on the Storage page.
+   It confirms every photo and video is back and matches its checksum.
+
+To bring back a photo or video deleted for good by mistake, take it from
+removed/<date>/ and upload it again through the app.

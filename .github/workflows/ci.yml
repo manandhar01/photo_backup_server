@@ -60,6 +60,11 @@ jobs:
             psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -q -f "$f"
           done
 
+      - name: PostgreSQL tools (used by the backup tests)
+        run: |
+          pg_dump --version
+          psql "$DATABASE_URL" -Atc "show server_version"
+
       - name: Format
         run: cargo fmt --check
 
