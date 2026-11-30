@@ -1,3 +1,6 @@
 /target
 /uploads
 /.env
+
+# macOS Finder metadata
+.DS_Store
