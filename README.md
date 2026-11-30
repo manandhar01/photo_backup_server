@@ -15,6 +15,8 @@ downloads, media metadata, thumbnails, and video streaming over a JSON API.
 - **Duplicate detection**: re-uploading a file you already have stores nothing new
 - **Trash**: deleted media goes to a trash and can be restored for 30 days (configurable)
   before it is deleted for good
+- **Favourites and albums**: mark favourites, and group media into albums. Deleting an album
+  never deletes its photos
 - **Integrity checks**: a weekly scan (configurable) re-hashes every stored original and
   reports files that are missing, damaged, or not part of any library. Uploading a damaged
   file again repairs it in place
@@ -45,6 +47,8 @@ PostgreSQL · jsonwebtoken · ffmpeg
 | `POST` | `/media/check-hashes` | Which files are already backed up: `{"hashes": [sha256…]}` (≤ 500, lowercase hex) returns `{"existing": [{"hash", "media_id"}]}` |
 | `GET` | `/media/{id}` | Media details and metadata |
 | `DELETE` | `/media/{id}` | Move media to the trash (`204`). Files are kept until it is deleted for good |
+| `POST` | `/media/{id}/favorite` | Mark as a favourite (`204`, idempotent) |
+| `DELETE` | `/media/{id}/favorite` | Unmark as a favourite (`204`, idempotent) |
 | `POST` | `/media/{id}/restore` | Take media out of the trash (`204`) |
 | `DELETE` | `/media/{id}/permanent` | Delete trashed media and its files for good (`204`; `409` if it isn't in the trash) |
 | `POST` | `/media/trash/list` | List the trash, most recently trashed first (`limit`, `offset`); includes `retention_days` |
@@ -53,13 +57,24 @@ PostgreSQL · jsonwebtoken · ffmpeg
 | `GET` | `/media/{id}/thumbnail` | Get or generate a thumbnail |
 | `GET` | `/media/{id}/preview` | Photo in a browser-viewable format: the original for JPEG/PNG/GIF/WebP/AVIF/BMP, a JPEG conversion (max 2560 px) for others such as HEIC |
 | `GET` | `/media/{id}/stream` | Stream a video (supports `Range: bytes=a-b`, `a-`, `-n`) |
+| `GET` | `/albums` | The caller's albums, most recently changed first: `{"data": [{"id", "name", "item_count", "cover_media_id", "cover_chosen", …}]}` |
+| `POST` | `/albums` | Create an album: `{"name"}` (1–100 characters) returns `201` with the album |
+| `GET` | `/albums/{id}` | One album |
+| `PATCH` | `/albums/{id}` | Rename and/or set the cover: `{"name"?, "cover_media_id"?}`; `null` cover goes back to automatic |
+| `DELETE` | `/albums/{id}` | Delete the album (`204`); its media stays in the library |
+| `POST` | `/albums/{id}/media/list` | The album's items; same body and response as `/media/list` |
+| `POST` | `/albums/{id}/media` | Add media: `{"media_ids": [...]}` (≤ 500) returns `{"added": n}` |
+| `POST` | `/albums/{id}/media/remove` | Take media out of the album (not the library): returns `{"removed": n}` |
 | `GET` | `/storage/status` | Disk space, the caller's library size, scan progress, and the caller's problem files from the latest completed scan |
 | `POST` | `/storage/scan` | Start an integrity scan now (`202` with `scan_id`; `409` if one is running) |
 
-All `/media`, `/storage` and `/user` routes need an access token. Media routes only return the caller's own
+All `/media`, `/albums`, `/storage` and `/user` routes need an access token. Media routes only return the caller's own
 media; anything else is `404`. `/media/list` takes `limit` (1–100, default 20), `offset` and `sort`:
 `"taken"` (default, newest capture date first, using upload time when a file has no date) or
-`"uploaded"` (newest uploads first). Trashed media is left out of `/media/list` and
+`"uploaded"` (newest uploads first), and `"favorites": true` to list only favourites. Media details
+include `favorited_at` and the `albums` the item is in. Albums only show and count media in the
+library: trashed items reappear when restored, and an album's cover is the chosen item or else
+the most recently added one. Trashed media is left out of `/media/list` and
 `/media/check-hashes`, but details, thumbnails, previews, streams and downloads still work for it
 so the trash can show it. Items in the trash longer than `TRASH_RETENTION_DAYS` are deleted for good
 by an hourly background job.

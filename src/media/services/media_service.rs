@@ -61,11 +61,13 @@ impl MediaService {
         Ok((limit, offset))
     }
 
-    /// The user's library: live media only, not the trash.
+    /// The user's library: live media only, not the trash. `album_id` limits
+    /// it to one album (the caller checks the album is the user's).
     pub async fn media_list(
         pool: &sqlx::PgPool,
         user_id: i32,
         payload: MediaListPayloadDto,
+        album_id: Option<i32>,
     ) -> Result<MediaListResponseDto, AppError> {
         let (limit, offset) = Self::validate_page(payload.limit, payload.offset)?;
 
@@ -77,6 +79,9 @@ impl MediaService {
                from media a
                left join media_metadata b on a.id = b.media_id and b.deleted_at is null
                where a.deleted_at is null and a.trashed_at is null and a.user_id = $1
+                 and (not $5 or a.favorited_at is not null)
+                 and ($6::int is null or exists (
+                     select 1 from album_media am where am.album_id = $6 and am.media_id = a.id))
                order by
                    case when $4 = 'uploaded' then a.created_at
                         else coalesce(b.taken_at at time zone 'UTC', a.created_at) end desc nulls last,
@@ -85,14 +90,22 @@ impl MediaService {
             user_id,
             limit,
             offset,
-            payload.sort.as_str()
+            payload.sort.as_str(),
+            payload.favorites,
+            album_id
         )
         .fetch_all(pool)
         .await?;
 
         let total = sqlx::query_scalar!(
-            r#"select count(*) from media where deleted_at is null and trashed_at is null and user_id = $1"#,
-            user_id
+            r#"select count(*) from media a
+               where a.deleted_at is null and a.trashed_at is null and a.user_id = $1
+                 and (not $2 or a.favorited_at is not null)
+                 and ($3::int is null or exists (
+                     select 1 from album_media am where am.album_id = $3 and am.media_id = a.id))"#,
+            user_id,
+            payload.favorites,
+            album_id
         )
         .fetch_one(pool)
         .await?
@@ -125,6 +138,30 @@ impl MediaService {
         .await?;
 
         Ok(media)
+    }
+
+    /// Marks or unmarks the user's media (live or trashed) as a favourite.
+    /// Returns false if there is no such media.
+    pub async fn set_favorite(
+        pool: &sqlx::PgPool,
+        id: i32,
+        user_id: i32,
+        favorite: bool,
+    ) -> Result<bool, sqlx::Error> {
+        // Re-favouriting keeps the original time; updated_at is left alone so
+        // a favourite isn't treated as an edit to the media.
+        let result = sqlx::query!(
+            r#"update media
+               set favorited_at = case when $3 then coalesce(favorited_at, now()) else null end
+               where id = $1 and user_id = $2 and deleted_at is null"#,
+            id,
+            user_id,
+            favorite
+        )
+        .execute(pool)
+        .await?;
+
+        Ok(result.rows_affected() == 1)
     }
 
     /// The user's media whose file has this SHA-256, if any, as `(id, in_trash)`.

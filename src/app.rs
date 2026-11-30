@@ -6,6 +6,7 @@ use sqlx::{postgres::PgPoolOptions, PgPool};
 use std::{path::PathBuf, sync::Arc, time::Duration};
 use tower_http::cors::CorsLayer;
 
+use crate::album::routes::album_routes;
 use crate::auth::routes::auth_routes;
 use crate::config::{
     get_frontend_origins, get_integrity_scan_interval, get_min_free_bytes,
@@ -82,6 +83,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .merge(auth_routes(state.clone()))
         .merge(user_routes(state.clone()))
         .merge(media_routes(state.clone()))
+        .merge(album_routes(state.clone()))
         .merge(storage_routes(state))
 }
 
@@ -106,7 +108,13 @@ pub(crate) fn cors_layer() -> CorsLayer {
     // Authorization, so every authenticated request would fail its preflight.
     CorsLayer::new()
         .allow_origin(origins)
-        .allow_methods([Method::GET, Method::POST, Method::DELETE, Method::OPTIONS])
+        .allow_methods([
+            Method::GET,
+            Method::POST,
+            Method::PATCH,
+            Method::DELETE,
+            Method::OPTIONS,
+        ])
         .allow_headers([header::AUTHORIZATION, header::CONTENT_TYPE, header::RANGE])
         .expose_headers([
             header::CONTENT_RANGE,

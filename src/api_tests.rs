@@ -2057,3 +2057,373 @@ async fn uploads_are_refused_when_the_disk_is_nearly_full(pool: PgPool) {
     let status = app.storage_status(&alice).await;
     assert_eq!(status["disk"]["uploads_blocked"], true, "{status}");
 }
+
+// ---------------------------------------------------------------- favourites & albums
+
+impl TestApp {
+    async fn json(
+        &self,
+        method: Method,
+        uri: &str,
+        token: &str,
+        body: Option<Value>,
+    ) -> TestResponse {
+        self.request(method, uri, Some(token), body, &[]).await
+    }
+
+    /// Ids from a media list response, in order.
+    fn ids(list: &Value) -> Vec<i64> {
+        list["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|m| m["id"].as_i64().unwrap())
+            .collect()
+    }
+
+    async fn favourites(&self, token: &str) -> Vec<i64> {
+        Self::ids(
+            &self
+                .list_with(token, "/media/list", json!({ "favorites": true }))
+                .await,
+        )
+    }
+
+    async fn list_with(&self, token: &str, uri: &str, body: Value) -> Value {
+        let res = self.json(Method::POST, uri, token, Some(body)).await;
+        assert_eq!(res.status, StatusCode::OK, "{uri}: {:?}", res.json());
+        res.json()
+    }
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn favourites_can_be_set_filtered_and_cleared(pool: PgPool) {
+    let app = test_app(pool);
+    let (alice, _) = app.user("alice").await;
+    let (bob, _) = app.user("bob").await;
+
+    let a = app.upload_one(&alice, "a.png", &png_variant(1)).await["media_id"]
+        .as_i64()
+        .unwrap();
+    let b = app.upload_one(&alice, "b.png", &png_variant(2)).await["media_id"]
+        .as_i64()
+        .unwrap();
+
+    assert_eq!(app.favourites(&alice).await, Vec::<i64>::new());
+
+    let uri = format!("/media/{a}/favorite");
+    assert_eq!(
+        app.status(Method::POST, &uri, &alice).await,
+        StatusCode::NO_CONTENT
+    );
+    let first = app
+        .json(Method::GET, &format!("/media/{a}"), &alice, None)
+        .await
+        .json()["favorited_at"]
+        .clone();
+    assert!(first.is_string(), "{first}");
+
+    // Idempotent: favouriting again keeps the original time.
+    assert_eq!(
+        app.status(Method::POST, &uri, &alice).await,
+        StatusCode::NO_CONTENT
+    );
+    let detail = app
+        .json(Method::GET, &format!("/media/{a}"), &alice, None)
+        .await
+        .json();
+    assert_eq!(detail["favorited_at"], first);
+
+    assert_eq!(app.favourites(&alice).await, vec![a]);
+    let all = app.list_with(&alice, "/media/list", json!({})).await;
+    assert_eq!(all["pagination"]["total"], 2);
+    let listed_a = all["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["id"] == a)
+        .unwrap();
+    assert!(listed_a["favorited_at"].is_string());
+    let fav_list = app
+        .list_with(&alice, "/media/list", json!({ "favorites": true }))
+        .await;
+    assert_eq!(fav_list["pagination"]["total"], 1);
+
+    // Someone else's media is not found, and isn't changed.
+    assert_eq!(
+        app.status(Method::POST, &format!("/media/{b}/favorite"), &bob)
+            .await,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(app.favourites(&alice).await, vec![a]);
+
+    // Trashed favourites leave the favourites view and come back on restore.
+    app.status(Method::DELETE, &format!("/media/{a}"), &alice)
+        .await;
+    assert_eq!(app.favourites(&alice).await, Vec::<i64>::new());
+    app.status(Method::POST, &format!("/media/{a}/restore"), &alice)
+        .await;
+    assert_eq!(app.favourites(&alice).await, vec![a]);
+
+    assert_eq!(
+        app.status(Method::DELETE, &uri, &alice).await,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        app.status(Method::DELETE, &uri, &alice).await,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(app.favourites(&alice).await, Vec::<i64>::new());
+    assert_eq!(
+        app.status(Method::POST, "/media/999999/favorite", &alice)
+            .await,
+        StatusCode::NOT_FOUND
+    );
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn albums_group_media_without_owning_it(pool: PgPool) {
+    let app = test_app(pool);
+    let (alice, _) = app.user("alice").await;
+    let (bob, _) = app.user("bob").await;
+
+    let mut ids = Vec::new();
+    for i in 1..=3 {
+        ids.push(
+            app.upload_one(&alice, &format!("{i}.png"), &png_variant(i))
+                .await["media_id"]
+                .as_i64()
+                .unwrap(),
+        );
+    }
+    let bobs = app.upload_one(&bob, "bob.png", &png_variant(9)).await["media_id"]
+        .as_i64()
+        .unwrap();
+    let (one, two, three) = (ids[0], ids[1], ids[2]);
+
+    // Create: names are trimmed and validated.
+    let res = app
+        .json(
+            Method::POST,
+            "/albums",
+            &alice,
+            Some(json!({ "name": "  Holiday " })),
+        )
+        .await;
+    assert_eq!(res.status, StatusCode::CREATED, "{:?}", res.json());
+    let album = res.json();
+    assert_eq!(album["name"], "Holiday");
+    assert_eq!(album["item_count"], 0);
+    assert!(album["cover_media_id"].is_null());
+    let id = album["id"].as_i64().unwrap();
+    for bad in ["", "   ", &"x".repeat(101)] {
+        let res = app
+            .json(
+                Method::POST,
+                "/albums",
+                &alice,
+                Some(json!({ "name": bad })),
+            )
+            .await;
+        assert_eq!(res.status, StatusCode::BAD_REQUEST, "{bad:?}");
+    }
+
+    // Add: only Alice's library media counts; repeats are ignored.
+    let media_uri = format!("/albums/{id}/media");
+    let res = app
+        .json(
+            Method::POST,
+            &media_uri,
+            &alice,
+            Some(json!({ "media_ids": [one, two, bobs, 999999] })),
+        )
+        .await;
+    assert_eq!(res.status, StatusCode::OK, "{:?}", res.json());
+    assert_eq!(res.json()["added"], 2);
+    let res = app
+        .json(
+            Method::POST,
+            &media_uri,
+            &alice,
+            Some(json!({ "media_ids": [two, three] })),
+        )
+        .await;
+    assert_eq!(res.json()["added"], 1);
+    let res = app
+        .json(
+            Method::POST,
+            &media_uri,
+            &alice,
+            Some(json!({ "media_ids": [] })),
+        )
+        .await;
+    assert_eq!(res.status, StatusCode::BAD_REQUEST);
+
+    let list_uri = format!("/albums/{id}/media/list");
+    let items = app
+        .list_with(&alice, &list_uri, json!({ "sort": "uploaded" }))
+        .await;
+    assert_eq!(TestApp::ids(&items), vec![three, two, one]);
+    assert_eq!(items["pagination"]["total"], 3);
+    let page = app
+        .list_with(
+            &alice,
+            &list_uri,
+            json!({ "sort": "uploaded", "limit": 1, "offset": 1 }),
+        )
+        .await;
+    assert_eq!(TestApp::ids(&page), vec![two]);
+
+    // The cover defaults to the newest addition, and can be chosen.
+    let album = app
+        .json(Method::GET, &format!("/albums/{id}"), &alice, None)
+        .await
+        .json();
+    assert_eq!(album["item_count"], 3);
+    assert_eq!(album["cover_media_id"], three);
+    assert_eq!(album["cover_chosen"], false);
+
+    let album_uri = format!("/albums/{id}");
+    let res = app
+        .json(
+            Method::PATCH,
+            &album_uri,
+            &alice,
+            Some(json!({ "name": "Summer", "cover_media_id": one })),
+        )
+        .await;
+    assert_eq!(res.status, StatusCode::OK, "{:?}", res.json());
+    assert_eq!(res.json()["name"], "Summer");
+    assert_eq!(res.json()["cover_media_id"], one);
+    assert_eq!(res.json()["cover_chosen"], true);
+    let res = app
+        .json(
+            Method::PATCH,
+            &album_uri,
+            &alice,
+            Some(json!({ "cover_media_id": bobs })),
+        )
+        .await;
+    assert_eq!(
+        res.status,
+        StatusCode::BAD_REQUEST,
+        "cover must be in the album"
+    );
+
+    // Detail lists the albums an item is in.
+    let detail = app
+        .json(Method::GET, &format!("/media/{one}"), &alice, None)
+        .await
+        .json();
+    assert_eq!(detail["albums"], json!([{ "id": id, "name": "Summer" }]));
+
+    // Trashed items drop out (and stop being the cover) until restored.
+    app.status(Method::DELETE, &format!("/media/{one}"), &alice)
+        .await;
+    let album = app.json(Method::GET, &album_uri, &alice, None).await.json();
+    assert_eq!(album["item_count"], 2);
+    assert_eq!(album["cover_media_id"], three);
+    assert_eq!(
+        TestApp::ids(
+            &app.list_with(&alice, &list_uri, json!({ "sort": "uploaded" }))
+                .await
+        ),
+        vec![three, two]
+    );
+    app.status(Method::POST, &format!("/media/{one}/restore"), &alice)
+        .await;
+    let album = app.json(Method::GET, &album_uri, &alice, None).await.json();
+    assert_eq!(album["item_count"], 3);
+    assert_eq!(album["cover_media_id"], one);
+
+    // Favourites filter works inside an album too.
+    app.status(Method::POST, &format!("/media/{two}/favorite"), &alice)
+        .await;
+    let favs = app
+        .list_with(&alice, &list_uri, json!({ "favorites": true }))
+        .await;
+    assert_eq!(TestApp::ids(&favs), vec![two]);
+
+    // Remove takes items out of the album, not the library.
+    let res = app
+        .json(
+            Method::POST,
+            &format!("/albums/{id}/media/remove"),
+            &alice,
+            Some(json!({ "media_ids": [one, 999999] })),
+        )
+        .await;
+    assert_eq!(res.json()["removed"], 1);
+    let album = app.json(Method::GET, &album_uri, &alice, None).await.json();
+    assert_eq!(album["item_count"], 2);
+    assert_eq!(album["cover_chosen"], false, "a removed cover falls back");
+    assert_eq!(app.list(&alice).await["pagination"]["total"], 3);
+
+    // Bob can't see or change Alice's album.
+    for (method, uri, body) in [
+        (Method::GET, album_uri.clone(), None),
+        (
+            Method::PATCH,
+            album_uri.clone(),
+            Some(json!({ "name": "Mine" })),
+        ),
+        (Method::DELETE, album_uri.clone(), None),
+        (Method::POST, list_uri.clone(), Some(json!({}))),
+        (
+            Method::POST,
+            media_uri.clone(),
+            Some(json!({ "media_ids": [bobs] })),
+        ),
+        (
+            Method::POST,
+            format!("/albums/{id}/media/remove"),
+            Some(json!({ "media_ids": [two] })),
+        ),
+    ] {
+        let res = app.json(method.clone(), &uri, &bob, body).await;
+        assert_eq!(res.status, StatusCode::NOT_FOUND, "{method} {uri}");
+    }
+    let res = app.json(Method::GET, "/albums", &bob, None).await;
+    assert_eq!(res.json()["data"], json!([]));
+
+    // Most recently changed albums come first.
+    let res = app
+        .json(
+            Method::POST,
+            "/albums",
+            &alice,
+            Some(json!({ "name": "Later" })),
+        )
+        .await;
+    let later = res.json()["id"].as_i64().unwrap();
+    let names: Vec<i64> = app.json(Method::GET, "/albums", &alice, None).await.json()["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|a| a["id"].as_i64().unwrap())
+        .collect();
+    assert_eq!(names, vec![later, id]);
+
+    // Deleting the album keeps its media; permanently deleted media leaves albums.
+    app.status(Method::DELETE, &format!("/media/{three}"), &alice)
+        .await;
+    app.status(Method::DELETE, &format!("/media/{three}/permanent"), &alice)
+        .await;
+    let album = app.json(Method::GET, &album_uri, &alice, None).await.json();
+    assert_eq!(album["item_count"], 1);
+
+    assert_eq!(
+        app.status(Method::DELETE, &album_uri, &alice).await,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        app.status(Method::GET, &album_uri, &alice).await,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(app.list(&alice).await["pagination"]["total"], 2);
+    let detail = app
+        .json(Method::GET, &format!("/media/{two}"), &alice, None)
+        .await
+        .json();
+    assert_eq!(detail["albums"], json!([]));
+}

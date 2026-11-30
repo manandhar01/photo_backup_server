@@ -7,6 +7,7 @@ use hyper::{HeaderMap, StatusCode};
 use std::sync::Arc;
 use tokio::fs;
 
+use crate::album::services::AlbumService;
 use crate::app::AppState;
 use crate::errors::app_error::AppError;
 use crate::media::{
@@ -184,7 +185,7 @@ pub async fn get_media_list(
     Json(payload): Json<MediaListPayloadDto>,
 ) -> Result<Json<MediaListResponseDto>, AppError> {
     Ok(Json(
-        MediaService::media_list(&state.db, user.id, payload).await?,
+        MediaService::media_list(&state.db, user.id, payload, None).await?,
     ))
 }
 
@@ -195,8 +196,40 @@ pub async fn get_media_detail(
 ) -> Result<Json<MediaDetailResponseDto>, AppError> {
     let media = owned_media(&state, id, &user).await?;
     let metadata = optional_metadata(&state, media.id).await?;
+    let albums = AlbumService::albums_for_media(&state.db, user.id, media.id).await?;
 
-    Ok(Json((media, metadata).into()))
+    Ok(Json((media, metadata, albums).into()))
+}
+
+/// Marks media (live or in the trash) as a favourite. Idempotent.
+pub async fn favorite_media(
+    State(state): State<Arc<AppState>>,
+    Extension(user): Extension<UserModel>,
+    Path(id): Path<i32>,
+) -> Result<StatusCode, AppError> {
+    set_favorite(&state, &user, id, true).await
+}
+
+/// Unmarks a favourite. Idempotent.
+pub async fn unfavorite_media(
+    State(state): State<Arc<AppState>>,
+    Extension(user): Extension<UserModel>,
+    Path(id): Path<i32>,
+) -> Result<StatusCode, AppError> {
+    set_favorite(&state, &user, id, false).await
+}
+
+async fn set_favorite(
+    state: &AppState,
+    user: &UserModel,
+    id: i32,
+    favorite: bool,
+) -> Result<StatusCode, AppError> {
+    if MediaService::set_favorite(&state.db, id, user.id, favorite).await? {
+        Ok(StatusCode::NO_CONTENT)
+    } else {
+        Err(AppError::NotFound("Media not found".into()))
+    }
 }
 
 /// Moves media to the trash. Its files are kept until the trash is emptied or

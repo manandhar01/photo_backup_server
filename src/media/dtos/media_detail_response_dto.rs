@@ -19,13 +19,24 @@ pub struct MediaDetailResponseDto {
     pub updated_at: Option<DateTime<Utc>>,
     pub deleted_at: Option<DateTime<Utc>>,
     pub trashed_at: Option<DateTime<Utc>>,
+    pub favorited_at: Option<DateTime<Utc>>,
     pub created_by: Option<i32>,
     pub updated_by: Option<i32>,
     pub metadata: Option<MediaMetadataModel>,
+    /// The caller's albums this media is in, by name.
+    pub albums: Vec<AlbumRefDto>,
 }
 
-impl From<(MediaModel, Option<MediaMetadataModel>)> for MediaDetailResponseDto {
-    fn from((media, metadata): (MediaModel, Option<MediaMetadataModel>)) -> Self {
+#[derive(Serialize)]
+pub struct AlbumRefDto {
+    pub id: i32,
+    pub name: String,
+}
+
+impl From<(MediaModel, Option<MediaMetadataModel>, Vec<AlbumRefDto>)> for MediaDetailResponseDto {
+    fn from(
+        (media, metadata, albums): (MediaModel, Option<MediaMetadataModel>, Vec<AlbumRefDto>),
+    ) -> Self {
         Self {
             id: media.id,
             uuid: media.uuid,
@@ -37,9 +48,11 @@ impl From<(MediaModel, Option<MediaMetadataModel>)> for MediaDetailResponseDto {
             updated_at: media.updated_at,
             deleted_at: media.deleted_at,
             trashed_at: media.trashed_at,
+            favorited_at: media.favorited_at,
             created_by: media.created_by,
             updated_by: media.updated_by,
             metadata,
+            albums,
         }
     }
 }

@@ -39,6 +39,7 @@ pub struct MediaListRow {
     pub updated_at: Option<DateTime<Utc>>,
     pub deleted_at: Option<DateTime<Utc>>,
     pub trashed_at: Option<DateTime<Utc>>,
+    pub favorited_at: Option<DateTime<Utc>>,
     pub created_by: Option<i32>,
     pub updated_by: Option<i32>,
 
