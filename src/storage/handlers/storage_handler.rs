@@ -2,11 +2,12 @@ use axum::{extract::State, http::StatusCode, Extension, Json};
 use std::sync::Arc;
 
 use crate::app::AppState;
+use crate::backup::services::BackupService;
 use crate::errors::app_error::AppError;
 use crate::storage::{
     dtos::{
-        DiskStatusDto, IssuesDto, LibraryUsageDto, ScanStatusDto, StartScanResponseDto,
-        StorageStatusDto,
+        BackupStatusDto, DiskStatusDto, IssuesDto, LibraryUsageDto, ScanStatusDto,
+        StartBackupResponseDto, StartScanResponseDto, StorageStatusDto,
     },
     services::{DiskService, IntegrityService},
 };
@@ -49,6 +50,8 @@ pub async fn get_storage_status(
         None => IssuesDto::default(),
     };
 
+    let backup = backup_status(&state).await?;
+
     Ok(Json(StorageStatusDto {
         disk,
         library: LibraryUsageDto {
@@ -62,7 +65,50 @@ pub async fn get_storage_status(
             last_completed_at: completed.and_then(|scan| scan.finished_at),
         },
         issues,
+        backup,
     }))
+}
+
+async fn backup_status(state: &AppState) -> Result<BackupStatusDto, AppError> {
+    let interval = state.backup.as_ref().and_then(|c| c.interval);
+    let last_success_at = BackupService::last_success_at(&state.db).await?;
+
+    let overdue = match (&state.backup, interval) {
+        (Some(_), Some(interval)) => {
+            let allowed = chrono::Duration::from_std(interval * 2).unwrap_or(chrono::Duration::MAX);
+            last_success_at.is_none_or(|at| chrono::Utc::now() - at > allowed)
+        }
+        _ => false,
+    };
+
+    Ok(BackupStatusDto {
+        configured: state.backup.is_some(),
+        interval_hours: interval.map(|d| d.as_secs() / 3600),
+        running: BackupService::running(&state.db).await?,
+        last: BackupService::last_finished(&state.db).await?,
+        last_success_at,
+        overdue,
+    })
+}
+
+/// Starts a backup in the background: 202, 409 if one is running, or 400
+/// if backups aren't set up.
+pub async fn start_backup(
+    State(state): State<Arc<AppState>>,
+) -> Result<(StatusCode, Json<StartBackupResponseDto>), AppError> {
+    let Some(config) = state.backup.clone() else {
+        return Err(AppError::BadRequest(
+            "Backups aren't set up on this server (BACKUP_DIR is not set)".into(),
+        ));
+    };
+
+    let backup_id =
+        BackupService::spawn_backup(state.db.clone(), state.upload_dir.clone(), config).await?;
+
+    Ok((
+        StatusCode::ACCEPTED,
+        Json(StartBackupResponseDto { backup_id }),
+    ))
 }
 
 /// Starts a full integrity scan in the background: 202, or 409 if one is

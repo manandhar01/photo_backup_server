@@ -9,6 +9,7 @@ mod album;
 mod api_tests;
 mod app;
 mod auth;
+mod backup;
 mod config;
 mod errors;
 mod media;

@@ -20,6 +20,7 @@ use tempfile::TempDir;
 use tower::ServiceExt;
 
 use crate::app::{build_router, AppState};
+use crate::backup::services::BackupConfig;
 
 static INIT: Once = Once::new();
 
@@ -47,6 +48,15 @@ fn test_app(pool: PgPool) -> TestApp {
 
 /// `min_free_bytes`: uploads are refused when they'd leave less free space.
 fn test_app_with_min_free(pool: PgPool, min_free_bytes: u64) -> TestApp {
+    build_test_app(pool, min_free_bytes, None)
+}
+
+/// `backup`: given the upload dir, the backup settings to use.
+fn build_test_app(
+    pool: PgPool,
+    min_free_bytes: u64,
+    backup: Option<&dyn Fn(&Path) -> BackupConfig>,
+) -> TestApp {
     INIT.call_once(|| {
         std::env::set_var("JWT_SECRET", "test-secret");
     });
@@ -58,6 +68,7 @@ fn test_app_with_min_free(pool: PgPool, min_free_bytes: u64) -> TestApp {
         trash_retention_days: 30,
         min_free_bytes,
         integrity_scan_interval: None,
+        backup: backup.map(|make| make(upload_dir.path())),
     });
 
     let router =
@@ -2426,4 +2437,219 @@ async fn albums_group_media_without_owning_it(pool: PgPool) {
         .await
         .json();
     assert_eq!(detail["albums"], json!([]));
+}
+
+// ---------------------------------------------------------------- backups
+
+fn backup_config(dir: &Path, database_url: String, pg_dump: &str) -> BackupConfig {
+    BackupConfig {
+        dir: dir.to_path_buf(),
+        interval: None,
+        keep_dumps: 2,
+        keep_removed_days: 30,
+        pg_dump: pg_dump.into(),
+        database_url,
+    }
+}
+
+/// DATABASE_URL pointed at another database on the same server.
+fn database_url_for(database: &str) -> String {
+    let base = std::env::var("DATABASE_URL").expect("DATABASE_URL");
+    let (url, query) = match base.split_once('?') {
+        Some((url, query)) => (url.to_string(), format!("?{query}")),
+        None => (base.clone(), String::new()),
+    };
+    let (server, _) = url.rsplit_once('/').expect("database in DATABASE_URL");
+    format!("{server}/{database}{query}")
+}
+
+async fn current_database(pool: &PgPool) -> String {
+    sqlx::query_scalar("select current_database()")
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+/// pg_dump and pg_restore exist and can talk to the test server (a client
+/// older than the server can't).
+async fn pg_tools_usable(pool: &PgPool) -> bool {
+    let url = database_url_for(&current_database(pool).await);
+    let dump = std::process::Command::new("pg_dump")
+        .args(["--schema-only", "--table=users", "--dbname", &url])
+        .output();
+    let restore = std::process::Command::new("pg_restore")
+        .arg("--version")
+        .output();
+    matches!((dump, restore), (Ok(d), Ok(r)) if d.status.success() && r.status.success())
+}
+
+impl TestApp {
+    /// Starts a backup and waits for it; returns the final storage status.
+    async fn backup(&self, token: &str) -> Value {
+        let res = self
+            .request(Method::POST, "/storage/backup", Some(token), None, &[])
+            .await;
+        assert_eq!(res.status, StatusCode::ACCEPTED, "backup: {:?}", res.json());
+        let id = res.json()["backup_id"].clone();
+
+        for _ in 0..400 {
+            let status = self.storage_status(token).await;
+            let backup = &status["backup"];
+            if backup["running"].is_null() && backup["last"]["id"] == id {
+                return status;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+        panic!("backup {id} did not finish");
+    }
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn backup_reports_when_it_is_off_or_failing(pool: PgPool) {
+    let app = test_app(pool.clone());
+    let (alice, _) = app.user("alice").await;
+
+    let status = app.storage_status(&alice).await;
+    assert_eq!(status["backup"]["configured"], false, "{status}");
+    assert_eq!(status["backup"]["overdue"], false);
+    let res = app
+        .request(Method::POST, "/storage/backup", Some(&alice), None, &[])
+        .await;
+    assert_eq!(res.status, StatusCode::BAD_REQUEST);
+
+    // A broken pg_dump fails the run with a readable reason, and nothing is copied.
+    let backup_dir = tempfile::tempdir().unwrap();
+    let dir = backup_dir.path().to_path_buf();
+    let make =
+        move |_: &Path| backup_config(&dir, "postgres://unused".into(), "/nonexistent/pg_dump");
+    let app = build_test_app(pool, 0, Some(&make));
+    let (bob, _) = app.user("bob").await;
+    app.upload_one(&bob, "a.png", &png_variant(1)).await;
+
+    let status = app.backup(&bob).await;
+    let last = &status["backup"]["last"];
+    assert_eq!(last["status"], "failed", "{status}");
+    let error = last["error"].as_str().unwrap();
+    assert!(error.contains("pg_dump"), "{error}");
+    assert!(
+        !error.contains("unused"),
+        "the connection string isn't shown: {error}"
+    );
+    assert!(status["backup"]["last_success_at"].is_null());
+    assert!(!backup_dir.path().join("files").exists());
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn backup_copies_database_and_files_and_can_be_restored(pool: PgPool) {
+    if !pg_tools_usable(&pool).await {
+        eprintln!("skipping: pg_dump/pg_restore not usable against the test server");
+        return;
+    }
+
+    let database = current_database(&pool).await;
+    let backup_dir = tempfile::tempdir().unwrap();
+    let dir = backup_dir.path().to_path_buf();
+    let url = database_url_for(&database);
+    let make = move |_: &Path| backup_config(&dir, url.clone(), "pg_dump");
+    let app = build_test_app(pool.clone(), 0, Some(&make));
+    let (alice, _) = app.user("alice").await;
+
+    let keep = app.upload_one(&alice, "keep.png", &png_variant(1)).await["media_id"]
+        .as_i64()
+        .unwrap();
+    let gone = app.upload_one(&alice, "gone.png", &png_variant(2)).await["media_id"]
+        .as_i64()
+        .unwrap();
+    let keep_path = app.stored_path(keep).await;
+    let gone_path = app.stored_path(gone).await;
+    let rel = |p: &Path| p.strip_prefix(app.upload_dir.path()).unwrap().to_path_buf();
+
+    let status = app.backup(&alice).await;
+    let backup = &status["backup"];
+    assert_eq!(backup["last"]["status"], "completed", "{status}");
+    assert!(
+        backup["last"]["files_copied"].as_i64().unwrap() >= 2,
+        "{status}"
+    );
+    assert_eq!(backup["configured"], true);
+    assert!(backup["last_success_at"].is_string());
+
+    let files = backup_dir.path().join("files");
+    assert_eq!(
+        std::fs::read(files.join(rel(&keep_path))).unwrap(),
+        png_variant(1)
+    );
+    assert_eq!(
+        std::fs::read(files.join(rel(&gone_path))).unwrap(),
+        png_variant(2)
+    );
+    assert!(backup_dir.path().join("RESTORE.txt").exists());
+    let dumps: Vec<_> = std::fs::read_dir(backup_dir.path().join("db"))
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .collect();
+    assert_eq!(dumps.len(), 1, "{dumps:?}");
+
+    // Restore drill: the dump loads into an empty database with every row.
+    let restored = format!("{database}_restore");
+    sqlx::query(&format!(r#"create database "{restored}""#))
+        .execute(&pool)
+        .await
+        .unwrap();
+    let out = std::process::Command::new("pg_restore")
+        .args(["--no-owner", "--dbname", &database_url_for(&restored)])
+        .arg(&dumps[0])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let copy = PgPool::connect(&database_url_for(&restored)).await.unwrap();
+    let rows: Vec<(i32, String)> =
+        sqlx::query_as("select m.id, mm.hash from media m join media_metadata mm on mm.media_id = m.id order by m.id")
+            .fetch_all(&copy)
+            .await
+            .unwrap();
+    copy.close().await;
+    sqlx::query(&format!(r#"drop database "{restored}""#))
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        rows,
+        vec![
+            (keep as i32, sha256_hex(&png_variant(1))),
+            (gone as i32, sha256_hex(&png_variant(2))),
+        ]
+    );
+
+    // Nothing new: nothing copied. A file deleted for good moves to removed/.
+    app.status(Method::DELETE, &format!("/media/{gone}"), &alice)
+        .await;
+    app.status(Method::DELETE, &format!("/media/{gone}/permanent"), &alice)
+        .await;
+    let status = app.backup(&alice).await;
+    let last = &status["backup"]["last"];
+    assert_eq!(last["status"], "completed", "{status}");
+    assert_eq!(last["files_copied"], 0, "{status}");
+    assert!(last["files_removed"].as_i64().unwrap() >= 1, "{status}");
+    assert!(!files.join(rel(&gone_path)).exists());
+    let removed: Vec<_> = files_under(&backup_dir.path().join("removed"));
+    assert!(
+        removed.iter().any(|p| p.ends_with(rel(&gone_path))),
+        "{removed:?}"
+    );
+    assert!(files.join(rel(&keep_path)).exists());
+
+    // Old dumps are pruned to keep_dumps (2).
+    app.backup(&alice).await;
+    app.backup(&alice).await;
+    assert_eq!(
+        std::fs::read_dir(backup_dir.path().join("db"))
+            .unwrap()
+            .count(),
+        2
+    );
 }

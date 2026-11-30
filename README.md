@@ -20,6 +20,8 @@ downloads, media metadata, thumbnails, and video streaming over a JSON API.
 - **Integrity checks**: a weekly scan (configurable) re-hashes every stored original and
   reports files that are missing, damaged, or not part of any library. Uploading a damaged
   file again repairs it in place
+- **Server backups**: a daily copy of the database and every stored file to another folder or
+  disk (`BACKUP_DIR`), with a tested restore procedure
 - **Low-disk protection**: uploads are refused with `507` before the disk fills up
 - **Thumbnails**: WebP thumbnails for photos and videos, generated at upload and regenerated on
   request if missing. Videos get an animated preview when ffmpeg is built with `libwebp`,
@@ -66,6 +68,7 @@ PostgreSQL · jsonwebtoken · ffmpeg
 | `POST` | `/albums/{id}/media` | Add media: `{"media_ids": [...]}` (≤ 500) returns `{"added": n}` |
 | `POST` | `/albums/{id}/media/remove` | Take media out of the album (not the library): returns `{"removed": n}` |
 | `GET` | `/storage/status` | Disk space, the caller's library size, scan progress, and the caller's problem files from the latest completed scan |
+| `POST` | `/storage/backup` | Start a backup now (`202` with `backup_id`; `409` if one is running; `400` if `BACKUP_DIR` isn't set). Its progress and result appear under `backup` in `/storage/status` |
 | `POST` | `/storage/scan` | Start an integrity scan now (`202` with `scan_id`; `409` if one is running) |
 
 All `/media`, `/albums`, `/storage` and `/user` routes need an access token. Media routes only return the caller's own
@@ -104,6 +107,38 @@ reported missing or corrupted are left out of `/media/check-hashes`, so a client
 upload sends them again and repairs them. Nothing is ever deleted by a scan: orphans are only
 reported. A scan stopped by a server restart is recorded as failed and runs again on schedule.
 
+### Backups
+
+Set `BACKUP_DIR` to a folder, ideally on a different disk (an external drive or a NAS mount), and
+the server backs itself up every `BACKUP_INTERVAL_HOURS`. The first backup runs at startup.
+Each backup:
+
+1. Saves a copy of the database with `pg_dump` (so `pg_dump` must be installed, at least as new
+   as the PostgreSQL server) to `db/photo_backup-<time>.dump`, keeping the newest
+   `BACKUP_KEEP_DUMPS`.
+2. Copies new and changed files from `UPLOAD_DIR` to `files/`. Uploads in progress are skipped.
+   Only changes are copied, so backups after the first are quick.
+3. Moves files that are no longer in `UPLOAD_DIR` (deleted for good) to `removed/<date>/`, where
+   they stay for `BACKUP_KEEP_REMOVED_DAYS` in case the delete was a mistake. Stored files never
+   change except when repaired, so when one has changed, its previous copy is moved there too
+   rather than overwritten. That way damage on the main disk can't destroy the only good copy.
+
+If `UPLOAD_DIR` is missing, empty, or has lost more than half its files since the last backup,
+the backup refuses to run and changes nothing. That's what an unmounted disk looks like, and
+the backup should not follow it. The Storage page and `/storage/status` show the last backup,
+and flag it as overdue when none has succeeded for twice the interval.
+
+**Restoring** (also written to `RESTORE.txt` in every backup):
+
+```bash
+createdb photo_backup                    # an empty database
+pg_restore --no-owner --dbname "$DATABASE_URL" BACKUP_DIR/db/photo_backup-<time>.dump
+rsync -a BACKUP_DIR/files/ UPLOAD_DIR/   # the same UPLOAD_DIR as before
+```
+
+Then start the server and run **Check now** on the Storage page to confirm every file is back
+and matches its checksum.
+
 ## Running locally
 
 Requirements: Rust, PostgreSQL, `ffmpeg` (7.1 or newer for iPhone HEIC photos), and `sqlx-cli`.
@@ -133,6 +168,11 @@ Uploaded files are stored under `UPLOAD_DIR` (default `./uploads`).
 | `TRASH_RETENTION_DAYS` | `30` | Days media stays in the trash before it is deleted for good (checked hourly) |
 | `INTEGRITY_SCAN_INTERVAL_HOURS` | `168` | Hours between integrity scans (checked hourly; the first runs at startup). `0` turns scheduled scans off |
 | `MIN_FREE_SPACE_MB` | `1024` | Uploads that would leave less free disk space than this are refused with `507`. `0` turns the check off |
+| `BACKUP_DIR` | not set (off) | Folder to back the server up into, ideally on another disk |
+| `BACKUP_INTERVAL_HOURS` | `24` | Hours between backups (checked hourly; the first runs at startup). `0` = only when started by hand |
+| `BACKUP_KEEP_DUMPS` | `14` | Database copies to keep |
+| `BACKUP_KEEP_REMOVED_DAYS` | `30` | Days files deleted from the library stay in the backup's `removed/` folder |
+| `PG_DUMP_PATH` | `pg_dump` | The `pg_dump` program to use |
 | `FRONTEND_ORIGIN` | any origin | Comma-separated CORS allow-list |
 
 ## Tests

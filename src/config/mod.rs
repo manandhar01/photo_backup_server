@@ -75,6 +75,34 @@ pub fn get_integrity_scan_interval() -> Option<std::time::Duration> {
     (hours > 0).then(|| std::time::Duration::from_secs(hours * 60 * 60))
 }
 
+/// Backup settings, or `None` when `BACKUP_DIR` is not set (backups off).
+pub fn get_backup_config() -> Option<crate::backup::services::BackupConfig> {
+    let dir = env::var("BACKUP_DIR")
+        .ok()
+        .filter(|v| !v.trim().is_empty())?;
+
+    let number = |name: &str, default: u64| {
+        env::var(name)
+            .ok()
+            .and_then(|v| v.trim().parse::<u64>().ok())
+            .unwrap_or(default)
+    };
+
+    let hours = number("BACKUP_INTERVAL_HOURS", 24).min(24 * 3650);
+
+    Some(crate::backup::services::BackupConfig {
+        dir: dir.trim().into(),
+        interval: (hours > 0).then(|| std::time::Duration::from_secs(hours * 60 * 60)),
+        keep_dumps: number("BACKUP_KEEP_DUMPS", 14).clamp(1, 10_000) as usize,
+        keep_removed_days: number("BACKUP_KEEP_REMOVED_DAYS", 30).min(3650) as u32,
+        pg_dump: env::var("PG_DUMP_PATH")
+            .ok()
+            .filter(|v| !v.trim().is_empty())
+            .unwrap_or_else(|| "pg_dump".into()),
+        database_url: env::var("DATABASE_URL").unwrap_or_default(),
+    })
+}
+
 /// Uploads are refused when they would leave less free disk space than this.
 pub fn get_min_free_bytes() -> u64 {
     let default_mb = 1024;
