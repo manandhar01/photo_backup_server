@@ -93,13 +93,20 @@ impl DownloadService {
     }
 
     pub async fn download_thumbnail(file_path: &Path) -> Result<Response, AppError> {
+        Self::serve_file(file_path, "image/webp").await
+    }
+
+    /// Streams a whole file with the given content type.
+    pub async fn serve_file(file_path: &Path, content_type: &str) -> Result<Response, AppError> {
         let file = File::open(file_path)
             .await
             .map_err(|_| AppError::NotFound("File not found".into()))?;
+        let length = file.metadata().await?.len();
 
         Response::builder()
             .status(StatusCode::OK)
-            .header("Content-Type", "image/webp")
+            .header("Content-Type", content_type)
+            .header("Content-Length", length.to_string())
             .body(Body::from_stream(ReaderStream::new(file)))
             .map_err(|_| AppError::InternalServerError("Failed to build response".into()))
     }
