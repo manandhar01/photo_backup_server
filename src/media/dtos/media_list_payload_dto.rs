@@ -21,6 +21,12 @@ impl MediaSort {
 }
 
 #[derive(Deserialize)]
+pub struct TrashListPayloadDto {
+    pub limit: Option<i64>,
+    pub offset: Option<i64>,
+}
+
+#[derive(Deserialize)]
 pub struct MediaListPayloadDto {
     pub limit: Option<i64>,
     pub offset: Option<i64>,

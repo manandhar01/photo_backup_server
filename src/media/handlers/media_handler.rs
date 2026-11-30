@@ -11,22 +11,23 @@ use crate::app::AppState;
 use crate::errors::app_error::AppError;
 use crate::media::{
     dtos::{
-        CheckHashesPayloadDto, CheckHashesResponseDto, MediaDetailResponseDto,
-        MediaDownloadPayloadDto, MediaListPayloadDto, MediaListResponseDto, UploadResponseDto,
-        MAX_HASHES_PER_REQUEST,
+        CheckHashesPayloadDto, CheckHashesResponseDto, EmptyTrashResponseDto,
+        MediaDetailResponseDto, MediaDownloadPayloadDto, MediaListPayloadDto, MediaListResponseDto,
+        TrashListPayloadDto, TrashListResponseDto, UploadResponseDto, MAX_HASHES_PER_REQUEST,
     },
     enums::media_type_enum::MediaTypeEnum,
     models::{MediaMetadataModel, MediaModel},
     services::{
         DownloadService, FileService, MediaMetadataService, MediaService, PhotoService,
-        UploadService, VideoService,
+        TrashService, UploadService, VideoService,
     },
 };
 use crate::user::models::UserModel;
 
 const THUMBNAIL_WIDTH: u32 = 400;
 
-/// Loads media owned by `user`; anything else (missing, deleted, someone else's) is 404.
+/// Loads media owned by `user`, live or in the trash; anything else (missing,
+/// permanently deleted, someone else's) is 404.
 async fn owned_media(state: &AppState, id: i32, user: &UserModel) -> Result<MediaModel, AppError> {
     MediaService::check_media_access(&state.db, id, user.id)
         .await
@@ -198,7 +199,8 @@ pub async fn get_media_detail(
     Ok(Json((media, metadata).into()))
 }
 
-/// Soft-deletes the media row, then removes the stored file and its thumbnail.
+/// Moves media to the trash. Its files are kept until the trash is emptied or
+/// the item expires. Trashing an item that is already in the trash is a no-op.
 pub async fn delete_media(
     State(state): State<Arc<AppState>>,
     Extension(user): Extension<UserModel>,
@@ -206,31 +208,65 @@ pub async fn delete_media(
 ) -> Result<StatusCode, AppError> {
     let media = owned_media(&state, id, &user).await?;
 
-    if !MediaService::soft_delete(&state.db, media.id, user.id).await? {
-        return Err(AppError::NotFound("Media not found".into()));
+    TrashService::move_to_trash(&state.db, media.id, user.id).await?;
+
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Takes media out of the trash. Restoring live media is a no-op.
+pub async fn restore_media(
+    State(state): State<Arc<AppState>>,
+    Extension(user): Extension<UserModel>,
+    Path(id): Path<i32>,
+) -> Result<StatusCode, AppError> {
+    let media = owned_media(&state, id, &user).await?;
+
+    TrashService::restore(&state.db, media.id, user.id).await?;
+
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Deletes trashed media and its files for good. Live media must be moved to
+/// the trash first, so nothing is lost by a single mistaken request.
+pub async fn delete_media_permanently(
+    State(state): State<Arc<AppState>>,
+    Extension(user): Extension<UserModel>,
+    Path(id): Path<i32>,
+) -> Result<StatusCode, AppError> {
+    let media = owned_media(&state, id, &user).await?;
+
+    if media.trashed_at.is_none() {
+        return Err(AppError::Conflict(
+            "Move the media to the trash before deleting it permanently".into(),
+        ));
     }
 
-    let thumbnail_path = FileService::thumbnail_path(&state.upload_dir, &user, &media.filename)?;
-
-    let preview_path = FileService::preview_path(&state.upload_dir, &user, &media.filename)?;
-
-    for path in [
-        std::path::PathBuf::from(&media.filepath),
-        thumbnail_path,
-        preview_path,
-    ] {
-        if let Err(e) = fs::remove_file(&path).await {
-            if e.kind() != std::io::ErrorKind::NotFound {
-                tracing::warn!(
-                    "Failed to remove {} for media {}: {e}",
-                    path.display(),
-                    media.id
-                );
-            }
-        }
+    if !TrashService::delete_permanently(&state.db, &state.upload_dir, &user, media.id).await? {
+        // Restored or deleted by a concurrent request.
+        return Err(AppError::Conflict("Media is no longer in the trash".into()));
     }
 
     Ok(StatusCode::NO_CONTENT)
+}
+
+pub async fn get_trash_list(
+    State(state): State<Arc<AppState>>,
+    Extension(user): Extension<UserModel>,
+    Json(payload): Json<TrashListPayloadDto>,
+) -> Result<Json<TrashListResponseDto>, AppError> {
+    Ok(Json(
+        TrashService::list(&state.db, user.id, payload, state.trash_retention_days).await?,
+    ))
+}
+
+/// Deletes everything in the trash for good.
+pub async fn empty_trash(
+    State(state): State<Arc<AppState>>,
+    Extension(user): Extension<UserModel>,
+) -> Result<Json<EmptyTrashResponseDto>, AppError> {
+    let deleted = TrashService::empty(&state.db, &state.upload_dir, &user).await?;
+
+    Ok(Json(EmptyTrashResponseDto { deleted }))
 }
 
 /// Tells a client which files (by SHA-256) are already backed up, so it can

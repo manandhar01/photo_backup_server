@@ -1,7 +1,7 @@
 use axum::{
     extract::DefaultBodyLimit,
     middleware,
-    routing::{get, post},
+    routing::{delete, get, post},
     Router,
 };
 use std::sync::Arc;
@@ -10,8 +10,9 @@ use crate::app::AppState;
 use crate::auth::middlewares::auth_middleware;
 use crate::config::get_max_chunk_bytes;
 use crate::media::handlers::{
-    check_hashes, delete_media, download_chunk, get_media_detail, get_media_list, get_preview,
-    get_thumbnail, stream_media, upload_chunk,
+    check_hashes, delete_media, delete_media_permanently, download_chunk, empty_trash,
+    get_media_detail, get_media_list, get_preview, get_thumbnail, get_trash_list, restore_media,
+    stream_media, upload_chunk,
 };
 
 pub fn media_routes(app_state: Arc<AppState>) -> Router {
@@ -23,6 +24,10 @@ pub fn media_routes(app_state: Arc<AppState>) -> Router {
         )
         .route("/media/list", post(get_media_list))
         .route("/media/check-hashes", post(check_hashes))
+        .route("/media/trash/list", post(get_trash_list))
+        .route("/media/trash", delete(empty_trash))
+        .route("/media/{id}/restore", post(restore_media))
+        .route("/media/{id}/permanent", delete(delete_media_permanently))
         .route("/media/{id}/download", post(download_chunk))
         .route("/media/{id}/thumbnail", get(get_thumbnail))
         .route("/media/{id}/preview", get(get_preview))

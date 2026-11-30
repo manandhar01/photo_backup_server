@@ -13,6 +13,8 @@ downloads, media metadata, thumbnails, and video streaming over a JSON API.
   show HEIC (needs ffmpeg 7.1+). HEVC `.mov` videos get metadata and thumbnails. EXIF
   orientation is applied, so portrait shots aren't sideways.
 - **Duplicate detection**: re-uploading a file you already have stores nothing new
+- **Trash**: deleted media goes to a trash and can be restored for 30 days (configurable)
+  before it is deleted for good
 - **Thumbnails**: WebP thumbnails for photos and videos, generated at upload and regenerated on
   request if missing. Videos get an animated preview when ffmpeg is built with `libwebp`,
   otherwise a still frame
@@ -38,7 +40,11 @@ PostgreSQL · jsonwebtoken · ffmpeg
 | `POST` | `/media/list` | List media with pagination |
 | `POST` | `/media/check-hashes` | Which files are already backed up: `{"hashes": [sha256…]}` (≤ 500, lowercase hex) returns `{"existing": [{"hash", "media_id"}]}` |
 | `GET` | `/media/{id}` | Media details and metadata |
-| `DELETE` | `/media/{id}` | Delete media and its stored file and thumbnail (`204`) |
+| `DELETE` | `/media/{id}` | Move media to the trash (`204`). Files are kept until it is deleted for good |
+| `POST` | `/media/{id}/restore` | Take media out of the trash (`204`) |
+| `DELETE` | `/media/{id}/permanent` | Delete trashed media and its files for good (`204`; `409` if it isn't in the trash) |
+| `POST` | `/media/trash/list` | List the trash, most recently trashed first (`limit`, `offset`); includes `retention_days` |
+| `DELETE` | `/media/trash` | Empty the trash: returns `{"deleted": n}` |
 | `POST` | `/media/{id}/download` | Download a chunk (`chunk_size` up to 8 MiB, `offset`) |
 | `GET` | `/media/{id}/thumbnail` | Get or generate a thumbnail |
 | `GET` | `/media/{id}/preview` | Photo in a browser-viewable format: the original for JPEG/PNG/GIF/WebP/AVIF/BMP, a JPEG conversion (max 2560 px) for others such as HEIC |
@@ -47,7 +53,10 @@ PostgreSQL · jsonwebtoken · ffmpeg
 All `/media` and `/user` routes need an access token. Media routes only return the caller's own
 media; anything else is `404`. `/media/list` takes `limit` (1–100, default 20), `offset` and `sort`:
 `"taken"` (default, newest capture date first, using upload time when a file has no date) or
-`"uploaded"` (newest uploads first).
+`"uploaded"` (newest uploads first). Trashed media is left out of `/media/list` and
+`/media/check-hashes`, but details, thumbnails, previews, streams and downloads still work for it
+so the trash can show it. Items in the trash longer than `TRASH_RETENTION_DAYS` are deleted for good
+by an hourly background job.
 
 Clients should send the same random `uploadId` (letters, digits, `-`, `_`; up to 128 characters)
 with every chunk of one upload. This keeps two uploads that share a file name and chunk count
@@ -55,7 +64,8 @@ apart. Without it, those uploads share server-side state and can corrupt each ot
 
 When the last chunk of an upload arrives, the response includes `media_id`. If the user already
 has a file with the same SHA-256, the new copy is discarded and the response has
-`"duplicate": true` with the existing `media_id`.
+`"duplicate": true` with the existing `media_id`. If that file is in the trash, it is restored
+and the response also has `"restored": true`.
 
 ## Running locally
 
@@ -83,6 +93,7 @@ Uploaded files are stored under `UPLOAD_DIR` (default `./uploads`).
 | `UPLOAD_DIR` | `./uploads` | Storage root for uploads and thumbnails |
 | `MAX_CHUNK_BYTES` | `16777216` | Max size of one upload chunk |
 | `UPLOAD_TEMP_TTL_HOURS` | `24` | Unfinished uploads with no new chunks for this long are deleted (checked hourly) |
+| `TRASH_RETENTION_DAYS` | `30` | Days media stays in the trash before it is deleted for good (checked hourly) |
 | `FRONTEND_ORIGIN` | any origin | Comma-separated CORS allow-list |
 
 ## Tests

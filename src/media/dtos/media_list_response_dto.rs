@@ -10,6 +10,21 @@ pub struct MediaListResponseDto {
     pub pagination: PaginationMetadataDto,
 }
 
+/// The trash, most recently trashed first.
+#[derive(Serialize)]
+pub struct TrashListResponseDto {
+    pub data: Vec<MediaListRow>,
+    pub pagination: PaginationMetadataDto,
+    /// Items are deleted for good this many days after `trashed_at`.
+    pub retention_days: u32,
+}
+
+#[derive(Serialize)]
+pub struct EmptyTrashResponseDto {
+    /// How many items were permanently deleted.
+    pub deleted: usize,
+}
+
 #[derive(Serialize)]
 pub struct MediaListRow {
     pub id: i32,
@@ -23,6 +38,7 @@ pub struct MediaListRow {
     pub created_at: Option<DateTime<Utc>>,
     pub updated_at: Option<DateTime<Utc>>,
     pub deleted_at: Option<DateTime<Utc>>,
+    pub trashed_at: Option<DateTime<Utc>>,
     pub created_by: Option<i32>,
     pub updated_by: Option<i32>,
 

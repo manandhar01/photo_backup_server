@@ -26,6 +26,7 @@ static INIT: Once = Once::new();
 struct TestApp {
     router: Router,
     upload_dir: TempDir,
+    db: PgPool,
 }
 
 struct TestResponse {
@@ -47,14 +48,19 @@ fn test_app(pool: PgPool) -> TestApp {
 
     let upload_dir = tempfile::tempdir().expect("temp dir");
     let state = Arc::new(AppState {
-        db: pool,
+        db: pool.clone(),
         upload_dir: upload_dir.path().to_path_buf(),
+        trash_retention_days: 30,
     });
 
     let router =
         build_router(state).layer(MockConnectInfo(SocketAddr::from(([127, 0, 0, 1], 4000))));
 
-    TestApp { router, upload_dir }
+    TestApp {
+        router,
+        upload_dir,
+        db: pool,
+    }
 }
 
 impl TestApp {
@@ -231,6 +237,27 @@ impl TestApp {
 
     async fn first_media_id(&self, token: &str) -> i64 {
         self.list(token).await["data"][0]["id"].as_i64().unwrap()
+    }
+
+    async fn trash(&self, token: &str) -> Value {
+        let res = self
+            .request(
+                Method::POST,
+                "/media/trash/list",
+                Some(token),
+                Some(json!({})),
+                &[],
+            )
+            .await;
+        assert_eq!(res.status, StatusCode::OK, "trash: {:?}", res.json());
+        res.json()
+    }
+
+    /// Sends a request with no body and returns its status.
+    async fn status(&self, method: Method, uri: &str, token: &str) -> StatusCode {
+        self.request(method, uri, Some(token), None, &[])
+            .await
+            .status
     }
 }
 
@@ -860,53 +887,224 @@ fn thumbnail_files(root: &Path) -> Vec<std::path::PathBuf> {
 }
 
 #[sqlx::test(migrations = "./migrations")]
-async fn delete_media_removes_row_file_and_thumbnail(pool: PgPool) {
+async fn delete_moves_media_to_trash_and_restore_brings_it_back(pool: PgPool) {
     let app = test_app(pool);
     let (alice, _) = app.user("alice").await;
     let (bob, _) = app.user("bob").await;
 
     app.upload_file(&alice, "photo.png", &png_bytes(), 1).await;
     let id = app.first_media_id(&alice).await;
+
+    let uri = format!("/media/{id}");
+    assert_eq!(
+        app.status(Method::DELETE, &uri, &bob).await,
+        StatusCode::NOT_FOUND,
+        "other user"
+    );
+    assert_eq!(
+        app.status(Method::DELETE, &uri, &alice).await,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        app.status(Method::DELETE, &uri, &alice).await,
+        StatusCode::NO_CONTENT,
+        "trashing again is a no-op"
+    );
+
+    // Gone from the library, but the files are kept.
+    assert_eq!(app.list(&alice).await["pagination"]["total"], 0);
     assert_eq!(stored_media_files(app.upload_dir.path()).len(), 1);
     assert_eq!(thumbnail_files(app.upload_dir.path()).len(), 1);
 
-    let res = app
-        .request(
-            Method::DELETE,
-            &format!("/media/{id}"),
-            Some(&bob),
-            None,
-            &[],
-        )
+    let trash = app.trash(&alice).await;
+    assert_eq!(trash["pagination"]["total"], 1);
+    assert_eq!(trash["retention_days"], 30);
+    assert_eq!(trash["data"][0]["id"].as_i64(), Some(id));
+    assert!(trash["data"][0]["trashed_at"].is_string());
+    assert_eq!(trash["data"][0]["media_metadata"]["mime_type"], "image/png");
+    assert_eq!(app.trash(&bob).await["pagination"]["total"], 0);
+
+    // Trashed media can still be viewed, so the trash can show it.
+    let detail = app
+        .request(Method::GET, &uri, Some(&alice), None, &[])
         .await;
-    assert_eq!(res.status, StatusCode::NOT_FOUND, "other user");
+    assert_eq!(detail.status, StatusCode::OK);
+    assert!(detail.json()["trashed_at"].is_string());
+    for kind in ["thumbnail", "preview", "stream"] {
+        assert_eq!(
+            app.status(Method::GET, &format!("{uri}/{kind}"), &alice)
+                .await,
+            StatusCode::OK,
+            "{kind}"
+        );
+    }
+
+    let restore = format!("{uri}/restore");
+    assert_eq!(
+        app.status(Method::POST, &restore, &bob).await,
+        StatusCode::NOT_FOUND,
+        "other user"
+    );
+    assert_eq!(
+        app.status(Method::POST, &restore, &alice).await,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        app.status(Method::POST, &restore, &alice).await,
+        StatusCode::NO_CONTENT,
+        "restoring live media is a no-op"
+    );
+
+    assert_eq!(app.first_media_id(&alice).await, id);
+    assert_eq!(app.trash(&alice).await["pagination"]["total"], 0);
+    let detail = app
+        .request(Method::GET, &uri, Some(&alice), None, &[])
+        .await;
+    assert_eq!(detail.json()["trashed_at"], Value::Null);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn permanent_delete_only_applies_to_trashed_media(pool: PgPool) {
+    let app = test_app(pool);
+    let (alice, _) = app.user("alice").await;
+    let (bob, _) = app.user("bob").await;
+
+    app.upload_file(&alice, "photo.png", &png_bytes(), 1).await;
+    let id = app.first_media_id(&alice).await;
+    let uri = format!("/media/{id}");
+    let permanent = format!("{uri}/permanent");
+
+    assert_eq!(
+        app.status(Method::DELETE, &permanent, &alice).await,
+        StatusCode::CONFLICT,
+        "live media must be trashed first"
+    );
     assert_eq!(stored_media_files(app.upload_dir.path()).len(), 1);
 
-    let res = app
-        .request(
-            Method::DELETE,
-            &format!("/media/{id}"),
-            Some(&alice),
-            None,
-            &[],
-        )
-        .await;
-    assert_eq!(res.status, StatusCode::NO_CONTENT);
+    assert_eq!(
+        app.status(Method::DELETE, &uri, &alice).await,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        app.status(Method::DELETE, &permanent, &bob).await,
+        StatusCode::NOT_FOUND,
+        "other user"
+    );
+    assert_eq!(
+        app.status(Method::DELETE, &permanent, &alice).await,
+        StatusCode::NO_CONTENT
+    );
 
     assert!(stored_media_files(app.upload_dir.path()).is_empty());
     assert!(thumbnail_files(app.upload_dir.path()).is_empty());
-    assert_eq!(app.list(&alice).await["pagination"]["total"], 0);
+    assert_eq!(app.trash(&alice).await["pagination"]["total"], 0);
 
     for (method, uri) in [
-        (Method::GET, format!("/media/{id}")),
-        (Method::GET, format!("/media/{id}/stream")),
-        (Method::DELETE, format!("/media/{id}")),
+        (Method::GET, uri.clone()),
+        (Method::GET, format!("{uri}/stream")),
+        (Method::DELETE, uri.clone()),
+        (Method::POST, format!("{uri}/restore")),
+        (Method::DELETE, permanent.clone()),
     ] {
-        let res = app
-            .request(method.clone(), &uri, Some(&alice), None, &[])
-            .await;
-        assert_eq!(res.status, StatusCode::NOT_FOUND, "{method} {uri}");
+        assert_eq!(
+            app.status(method.clone(), &uri, &alice).await,
+            StatusCode::NOT_FOUND,
+            "{method} {uri}"
+        );
     }
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn empty_trash_deletes_only_the_callers_trash(pool: PgPool) {
+    let app = test_app(pool);
+    let (alice, _) = app.user("alice").await;
+    let (bob, _) = app.user("bob").await;
+
+    let mut alice_ids = Vec::new();
+    for seed in 1..=3 {
+        let res = app
+            .upload_chunk(&alice, &format!("a{seed}.png"), 0, 1, &png_variant(seed))
+            .await;
+        alice_ids.push(res.json()["media_id"].as_i64().unwrap());
+    }
+    let bob_id = app
+        .upload_chunk(&bob, "b.png", 0, 1, &png_variant(9))
+        .await
+        .json()["media_id"]
+        .as_i64()
+        .unwrap();
+
+    // Alice trashes two of three; Bob trashes his only file.
+    for id in &alice_ids[..2] {
+        app.status(Method::DELETE, &format!("/media/{id}"), &alice)
+            .await;
+    }
+    app.status(Method::DELETE, &format!("/media/{bob_id}"), &bob)
+        .await;
+
+    let res = app
+        .request(Method::DELETE, "/media/trash", Some(&alice), None, &[])
+        .await;
+    assert_eq!(res.status, StatusCode::OK);
+    assert_eq!(res.json()["deleted"], 2);
+
+    assert_eq!(app.trash(&alice).await["pagination"]["total"], 0);
+    assert_eq!(app.list(&alice).await["pagination"]["total"], 1);
+    assert_eq!(app.trash(&bob).await["pagination"]["total"], 1);
+    // Alice's kept file and Bob's trashed file remain.
+    assert_eq!(stored_media_files(app.upload_dir.path()).len(), 2);
+
+    let res = app
+        .request(Method::DELETE, "/media/trash", Some(&alice), None, &[])
+        .await;
+    assert_eq!(res.json()["deleted"], 0, "already empty");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn expired_trash_is_purged(pool: PgPool) {
+    let app = test_app(pool);
+    let (alice, _) = app.user("alice").await;
+
+    let mut ids = Vec::new();
+    for seed in 1..=3 {
+        let res = app
+            .upload_chunk(&alice, &format!("p{seed}.png"), 0, 1, &png_variant(seed))
+            .await;
+        ids.push(res.json()["media_id"].as_i64().unwrap() as i32);
+    }
+    let (old, recent, live) = (ids[0], ids[1], ids[2]);
+
+    for id in [old, recent] {
+        app.status(Method::DELETE, &format!("/media/{id}"), &alice)
+            .await;
+    }
+    sqlx::query("update media set trashed_at = now() - interval '31 days' where id = $1")
+        .bind(old)
+        .execute(&app.db)
+        .await
+        .unwrap();
+
+    let cutoff = chrono::Utc::now() - chrono::Duration::days(30);
+    let purged = crate::media::services::TrashService::purge_trashed_before(
+        &app.db,
+        app.upload_dir.path(),
+        cutoff,
+    )
+    .await
+    .unwrap();
+    assert_eq!(purged, 1);
+
+    let trash = app.trash(&alice).await;
+    assert_eq!(trash["pagination"]["total"], 1);
+    assert_eq!(trash["data"][0]["id"].as_i64(), Some(recent as i64));
+    assert_eq!(app.first_media_id(&alice).await, live as i64);
+    assert_eq!(stored_media_files(app.upload_dir.path()).len(), 2);
+    assert_eq!(thumbnail_files(app.upload_dir.path()).len(), 2);
+    assert_eq!(
+        app.status(Method::GET, &format!("/media/{old}"), &alice)
+            .await,
+        StatusCode::NOT_FOUND
+    );
 }
 
 #[sqlx::test(migrations = "./migrations")]
@@ -983,23 +1181,45 @@ async fn duplicate_uploads_are_not_stored_twice(pool: PgPool) {
     let other = app.upload_chunk(&bob, "photo.png", 0, 1, &png).await.json();
     assert_eq!(other["duplicate"], false);
 
-    // Once deleted, the same file can be uploaded again.
-    let res = app
-        .request(
-            Method::DELETE,
-            &format!("/media/{original_id}"),
-            Some(&alice),
-            None,
-            &[],
-        )
-        .await;
-    assert_eq!(res.status, StatusCode::NO_CONTENT);
+    // Uploading a trashed file again takes it out of the trash.
+    let uri = format!("/media/{original_id}");
+    assert_eq!(
+        app.status(Method::DELETE, &uri, &alice).await,
+        StatusCode::NO_CONTENT
+    );
     let again = app
         .upload_chunk(&alice, "photo.png", 0, 1, &png)
         .await
         .json();
-    assert_eq!(again["duplicate"], false);
-    assert_ne!(again["media_id"].as_i64(), Some(original_id));
+    assert_eq!(again["duplicate"], true);
+    assert_eq!(again["restored"], true);
+    assert_eq!(again["message"], "Restored from trash");
+    assert_eq!(again["media_id"].as_i64(), Some(original_id));
+    assert_eq!(app.list(&alice).await["pagination"]["total"], 1);
+    assert_eq!(app.trash(&alice).await["pagination"]["total"], 0);
+    assert_eq!(
+        stored_media_files(app.upload_dir.path()).len(),
+        2,
+        "alice + bob"
+    );
+
+    // Once permanently deleted, the same file is stored again as new media.
+    assert_eq!(
+        app.status(Method::DELETE, &uri, &alice).await,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        app.status(Method::DELETE, &format!("{uri}/permanent"), &alice)
+            .await,
+        StatusCode::NO_CONTENT
+    );
+    let fresh = app
+        .upload_chunk(&alice, "photo.png", 0, 1, &png)
+        .await
+        .json();
+    assert_eq!(fresh["duplicate"], false);
+    assert_eq!(fresh["restored"], false);
+    assert_ne!(fresh["media_id"].as_i64(), Some(original_id));
 }
 
 // ---------------------------------------------------------------- sorting
@@ -1327,17 +1547,23 @@ async fn heic_photo_gets_metadata_thumbnail_and_jpeg_preview(pool: PgPool) {
         .await;
     assert_eq!(&original.body[..], &heic[..]);
 
-    // Deleting removes the preview too.
-    let res = app
-        .request(
-            Method::DELETE,
-            &format!("/media/{id}"),
-            Some(&alice),
-            None,
-            &[],
-        )
-        .await;
-    assert_eq!(res.status, StatusCode::NO_CONTENT);
+    // Trashing keeps the preview; deleting permanently removes it too.
+    let has_preview = |app: &TestApp| {
+        files_under(app.upload_dir.path())
+            .iter()
+            .any(|p| p.to_string_lossy().contains("/previews/"))
+    };
+    let uri = format!("/media/{id}");
+    assert_eq!(
+        app.status(Method::DELETE, &uri, &alice).await,
+        StatusCode::NO_CONTENT
+    );
+    assert!(has_preview(&app));
+    assert_eq!(
+        app.status(Method::DELETE, &format!("{uri}/permanent"), &alice)
+            .await,
+        StatusCode::NO_CONTENT
+    );
     assert!(files_under(app.upload_dir.path())
         .iter()
         .all(|p| !p.to_string_lossy().contains("/previews/")));
