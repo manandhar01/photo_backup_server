@@ -20,12 +20,10 @@ use crate::media::{
     models::{MediaMetadataModel, MediaModel},
     services::{
         DownloadService, FileService, MediaMetadataService, MediaService, PhotoService,
-        TrashService, UploadService, VideoService,
+        ThumbnailService, TrashService, UploadService,
     },
 };
 use crate::user::models::UserModel;
-
-const THUMBNAIL_WIDTH: u32 = 400;
 
 /// Loads media owned by `user`, live or in the trash; anything else (missing,
 /// permanently deleted, someone else's) is 404.
@@ -96,27 +94,22 @@ pub async fn get_thumbnail(
 
     let thumbnail_path = FileService::thumbnail_path(&state.upload_dir, &user, &media.filename)?;
 
-    if !fs::try_exists(&thumbnail_path).await? {
-        match media.media_type {
-            MediaTypeEnum::Photo => {
-                let metadata = optional_metadata(&state, media.id).await?;
-                PhotoService::generate_photo_thumbnail(
-                    &media.filepath,
-                    thumbnail_path.clone(),
-                    THUMBNAIL_WIDTH,
-                    expected_dims(&metadata),
-                )
-                .await?;
+    // Missing, or a large lossless one from before thumbnails were lossy.
+    let path = thumbnail_path.clone();
+    let (exists, lossless) = tokio::task::spawn_blocking(move || {
+        (path.exists(), ThumbnailService::is_lossless_webp(&path))
+    })
+    .await
+    .map_err(|_| AppError::internal())?;
+
+    if !exists || lossless {
+        let metadata = optional_metadata(&state, media.id).await?;
+        let made = ThumbnailService::generate(&media, &metadata, thumbnail_path.clone()).await;
+        // An old thumbnail beats none, e.g. when the original is missing.
+        if let Err(e) = made {
+            if !exists {
+                return Err(e);
             }
-            MediaTypeEnum::Video => {
-                VideoService::generate_video_thumbnail(
-                    &media.filepath,
-                    thumbnail_path.clone(),
-                    THUMBNAIL_WIDTH,
-                )
-                .await?;
-            }
-            MediaTypeEnum::Unknown => unreachable!(),
         }
     }
 

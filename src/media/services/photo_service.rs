@@ -13,7 +13,10 @@ use std::{
 };
 
 use crate::errors::app_error::AppError;
-use crate::media::{models::MediaMetadataModel, services::VideoService};
+use crate::media::{
+    models::MediaMetadataModel,
+    services::{ThumbnailService, VideoService, THUMBNAIL_SIZE},
+};
 
 /// Longest edge of a generated preview.
 pub const PREVIEW_MAX_DIM: u32 = 2560;
@@ -123,28 +126,16 @@ impl PhotoService {
         }
     }
 
-    /// Writes a WebP thumbnail fitted within `size` x `size`, upright.
+    /// Writes an upright WebP thumbnail (see ThumbnailService).
     pub async fn generate_photo_thumbnail(
         filepath: &str,
         thumbnail_path: PathBuf,
-        size: u32,
         expected: Option<(u32, u32)>,
     ) -> Result<PathBuf, AppError> {
-        let img = Self::load_upright(filepath, size, expected).await?;
+        let img = Self::load_upright(filepath, THUMBNAIL_SIZE, expected).await?;
 
-        tokio::task::spawn_blocking(move || -> Result<PathBuf, AppError> {
-            if let Some(parent) = thumbnail_path.parent() {
-                fs::create_dir_all(parent)?;
-            }
-
-            img.resize(size, size, FilterType::Lanczos3)
-                .save(&thumbnail_path)
-                .map_err(|e| {
-                    tracing::warn!("Failed to save thumbnail: {e}");
-                    AppError::InternalServerError("Failed to generate thumbnail".into())
-                })?;
-
-            Ok(thumbnail_path)
+        tokio::task::spawn_blocking(move || {
+            ThumbnailService::write(&thumbnail_path, &img).map_err(ThumbnailService::failed)
         })
         .await
         .map_err(|_| AppError::internal())?

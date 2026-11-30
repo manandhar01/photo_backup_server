@@ -23,9 +23,10 @@ downloads, media metadata, thumbnails, and video streaming over a JSON API.
 - **Server backups**: a daily copy of the database and every stored file to another folder or
   disk (`BACKUP_DIR`), with a tested restore procedure
 - **Low-disk protection**: uploads are refused with `507` before the disk fills up
-- **Thumbnails**: WebP thumbnails for photos and videos, generated at upload and regenerated on
-  request if missing. Videos get an animated preview when ffmpeg is built with `libwebp`,
-  otherwise a still frame
+- **Thumbnails**: small WebP thumbnails (at most 400px, compressed, typically 10-30 KB) for
+  photos and videos, generated at upload and regenerated on request if missing. Videos get an
+  animated preview when ffmpeg is built with `libwebp`, otherwise a still frame. Thumbnails made
+  by older versions (lossless, ~150 KB) are converted in the background at startup
 - **Streaming**: stream videos instead of downloading them in full
 - **Paginated listing** of each user's media
 

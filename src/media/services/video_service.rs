@@ -6,7 +6,7 @@ use std::{
 use tokio::process::Command;
 
 use crate::errors::app_error::AppError;
-use crate::media::models::MediaMetadataModel;
+use crate::media::{models::MediaMetadataModel, services::ThumbnailService};
 
 pub struct VideoService {}
 
@@ -74,20 +74,13 @@ impl VideoService {
         }
 
         let frame = Self::extract_frame_png(filepath, max_width).await?;
-        let output = thumbnail_path.clone();
 
-        tokio::task::spawn_blocking(move || -> Result<(), AppError> {
-            image::load_from_memory(&frame)
-                .and_then(|img| img.save(&output))
-                .map_err(|e| {
-                    tracing::warn!("Failed to encode video thumbnail: {e}");
-                    AppError::InternalServerError("Failed to generate thumbnail".into())
-                })
+        tokio::task::spawn_blocking(move || {
+            let img = image::load_from_memory(&frame).map_err(ThumbnailService::failed)?;
+            ThumbnailService::write(&thumbnail_path, &img).map_err(ThumbnailService::failed)
         })
         .await
-        .map_err(|_| AppError::internal())??;
-
-        Ok(thumbnail_path)
+        .map_err(|_| AppError::internal())?
     }
 
     /// Short animated WebP preview, encoded by ffmpeg (needs ffmpeg built with libwebp).

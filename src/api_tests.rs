@@ -2673,3 +2673,73 @@ async fn backup_copies_database_and_files_and_can_be_restored(pool: PgPool) {
         2
     );
 }
+
+// ---------------------------------------------------------------- thumbnails
+
+fn is_lossy_webp(data: &[u8]) -> bool {
+    data.len() > 16 && &data[0..4] == b"RIFF" && &data[8..16] == b"WEBPVP8 "
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn old_lossless_thumbnails_are_converted(pool: PgPool) {
+    use crate::media::services::ThumbnailService;
+    use image::GenericImageView;
+
+    let app = test_app(pool);
+    let (alice, _) = app.user("alice").await;
+    let id = app.upload_one(&alice, "small.png", &png_bytes()).await["media_id"]
+        .as_i64()
+        .unwrap();
+    let uri = format!("/media/{id}/thumbnail");
+
+    // New thumbnails are lossy, and a 64x48 photo isn't enlarged to 400px.
+    let res = app
+        .request(Method::GET, &uri, Some(&alice), None, &[])
+        .await;
+    assert_eq!(res.status, StatusCode::OK);
+    assert!(is_lossy_webp(&res.body));
+    let decoded = image::load_from_memory(&res.body).unwrap();
+    assert_eq!(decoded.dimensions(), (64, 48));
+
+    let thumbs = thumbnail_files(app.upload_dir.path());
+    assert_eq!(thumbs.len(), 1, "{thumbs:?}");
+    let thumb = thumbs[0].clone();
+    let make_old = || {
+        image::load_from_memory(&png_bytes())
+            .unwrap()
+            .resize(400, 400, image::imageops::FilterType::Lanczos3)
+            .save_with_format(&thumb, image::ImageFormat::WebP)
+            .unwrap();
+        assert!(ThumbnailService::is_lossless_webp(&thumb));
+    };
+
+    // An old lossless thumbnail is converted when requested...
+    make_old();
+    let res = app
+        .request(Method::GET, &uri, Some(&alice), None, &[])
+        .await;
+    assert!(is_lossy_webp(&res.body));
+    assert!(!ThumbnailService::is_lossless_webp(&thumb));
+
+    // ...or by the startup pass, which skips ones already converted.
+    make_old();
+    let converted = ThumbnailService::upgrade_lossless(&app.db, app.upload_dir.path())
+        .await
+        .unwrap();
+    assert_eq!(converted, 1);
+    assert!(!ThumbnailService::is_lossless_webp(&thumb));
+    let again = ThumbnailService::upgrade_lossless(&app.db, app.upload_dir.path())
+        .await
+        .unwrap();
+    assert_eq!(again, 0);
+
+    // Without the original it can't be converted: the old one is still served.
+    make_old();
+    let old = std::fs::read(&thumb).unwrap();
+    std::fs::remove_file(app.stored_path(id).await).unwrap();
+    let res = app
+        .request(Method::GET, &uri, Some(&alice), None, &[])
+        .await;
+    assert_eq!(res.status, StatusCode::OK);
+    assert_eq!(res.body.to_vec(), old);
+}
