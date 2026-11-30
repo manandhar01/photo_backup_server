@@ -11,6 +11,7 @@ mod auth;
 mod config;
 mod errors;
 mod media;
+mod storage;
 mod test;
 mod user;
 mod utility;

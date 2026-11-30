@@ -151,7 +151,8 @@ impl MediaService {
 
     /// Which of `hashes` the user already has (live media only: a trashed file
     /// is restored if it is uploaded again), with the oldest
-    /// matching media id for each.
+    /// matching media id for each. Media the latest integrity scan found
+    /// missing or damaged is left out, so clients upload it again to repair it.
     pub async fn find_existing_hashes(
         pool: &sqlx::PgPool,
         user_id: i32,
@@ -163,6 +164,11 @@ impl MediaService {
                join media_metadata mm on mm.media_id = m.id
                where m.user_id = $1 and m.deleted_at is null and m.trashed_at is null
                  and mm.deleted_at is null and mm.hash = any($2)
+                 and not exists (
+                     select 1 from integrity_issues i
+                     where i.media_id = m.id and i.kind in ('missing', 'corrupted')
+                       and i.scan_id = (select max(id) from integrity_scans
+                                        where status = 'completed'))
                order by mm.hash, m.id"#,
             user_id,
             hashes

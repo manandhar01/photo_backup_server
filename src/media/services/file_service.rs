@@ -12,7 +12,7 @@ use crate::user::{models::UserModel, services::UserService};
 pub struct FileService {}
 
 impl FileService {
-    pub fn generate_file_hash(path: &str) -> Result<String, AppError> {
+    pub fn generate_file_hash(path: impl AsRef<Path>) -> Result<String, AppError> {
         let file = File::open(path)
             .map_err(|_| AppError::InternalServerError("Failed to open file".into()))?;
 

@@ -10,6 +10,8 @@ pub enum AppError {
     Conflict(String),
     PayloadTooLarge(String),
     RangeNotSatisfiable(u64),
+    /// The server is too low on disk space to accept more data.
+    InsufficientStorage(String),
     InternalServerError(String),
     EndOfFile,
 }

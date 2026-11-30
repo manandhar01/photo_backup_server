@@ -61,6 +61,32 @@ pub fn get_trash_retention_days() -> u32 {
         .unwrap_or(default_days)
 }
 
+/// How often stored files are re-hashed to check they are intact.
+/// `None` when `INTEGRITY_SCAN_INTERVAL_HOURS=0` (scheduled scans off).
+pub fn get_integrity_scan_interval() -> Option<std::time::Duration> {
+    let default_hours = 7 * 24;
+
+    let hours = env::var("INTEGRITY_SCAN_INTERVAL_HOURS")
+        .ok()
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .filter(|h| *h <= 24 * 3650)
+        .unwrap_or(default_hours);
+
+    (hours > 0).then(|| std::time::Duration::from_secs(hours * 60 * 60))
+}
+
+/// Uploads are refused when they would leave less free disk space than this.
+pub fn get_min_free_bytes() -> u64 {
+    let default_mb = 1024;
+
+    let mb = env::var("MIN_FREE_SPACE_MB")
+        .ok()
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .unwrap_or(default_mb);
+
+    mb.saturating_mul(1024 * 1024)
+}
+
 pub fn get_max_chunk_bytes() -> usize {
     let default_value = 16 * 1024 * 1024;
 

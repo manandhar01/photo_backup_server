@@ -12,4 +12,6 @@ pub struct UploadResponseDto {
     pub duplicate: bool,
     /// True when the matching media was in the trash and has been restored.
     pub restored: bool,
+    /// True when the stored copy was missing or damaged and this upload replaced it.
+    pub repaired: bool,
 }
