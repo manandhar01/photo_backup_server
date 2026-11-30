@@ -164,6 +164,47 @@ impl VideoService {
         ))
     }
 
+    /// Decodes a still image the `image` crate can't read (e.g. HEIC) to a
+    /// full-size, upright PPM; callers resize. Tiled HEIC (what iPhones produce)
+    /// needs ffmpeg 7.1 or newer, which assembles the tiles with an internal
+    /// filter graph, so no -vf scaling can be added here. Older versions return
+    /// a single tile, which callers detect by aspect ratio.
+    pub async fn decode_still_ppm(filepath: &str) -> Result<Vec<u8>, AppError> {
+        let output = Command::new("ffmpeg")
+            .args(["-hide_banner", "-loglevel", "error", "-i"])
+            .arg(filepath)
+            .args([
+                "-frames:v",
+                "1",
+                "-f",
+                "image2pipe",
+                "-c:v",
+                "ppm",
+                "-pix_fmt",
+                "rgb24",
+                "-",
+            ])
+            .stdin(Stdio::null())
+            .output()
+            .await
+            .map_err(|e| {
+                tracing::warn!("Failed to run ffmpeg: {e}");
+                AppError::InternalServerError("Failed to decode image".into())
+            })?;
+
+        if output.status.success() && !output.stdout.is_empty() {
+            return Ok(output.stdout);
+        }
+
+        tracing::warn!(
+            "ffmpeg could not decode {filepath}: {}",
+            last_line(&output.stderr)
+        );
+        Err(AppError::InternalServerError(
+            "Failed to decode image".into(),
+        ))
+    }
+
     fn parse_ffmpeg_rational(rate: &str) -> Option<f32> {
         let parts: Vec<&str> = rate.split('/').collect();
 

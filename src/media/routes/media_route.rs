@@ -10,8 +10,8 @@ use crate::app::AppState;
 use crate::auth::middlewares::auth_middleware;
 use crate::config::get_max_chunk_bytes;
 use crate::media::handlers::{
-    delete_media, download_chunk, get_media_detail, get_media_list, get_thumbnail, stream_media,
-    upload_chunk,
+    delete_media, download_chunk, get_media_detail, get_media_list, get_preview, get_thumbnail,
+    stream_media, upload_chunk,
 };
 
 pub fn media_routes(app_state: Arc<AppState>) -> Router {
@@ -24,6 +24,7 @@ pub fn media_routes(app_state: Arc<AppState>) -> Router {
         .route("/media/list", post(get_media_list))
         .route("/media/{id}/download", post(download_chunk))
         .route("/media/{id}/thumbnail", get(get_thumbnail))
+        .route("/media/{id}/preview", get(get_preview))
         .route("/media/{id}/stream", get(stream_media))
         .route("/media/{id}", get(get_media_detail).delete(delete_media))
         .layer(middleware::from_fn_with_state(

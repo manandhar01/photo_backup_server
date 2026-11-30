@@ -9,6 +9,9 @@ downloads, media metadata, thumbnails, and video streaming over a JSON API.
   tokens, and login activity tracking
 - **Uploads and downloads**: chunked transfers, so large files don't need a single request
 - **Metadata**: EXIF data for photos and ffprobe data for videos
+- **iPhone formats**: HEIC photos get thumbnails and a JPEG preview for browsers that can't
+  show HEIC (needs ffmpeg 7.1+). HEVC `.mov` videos get metadata and thumbnails. EXIF
+  orientation is applied, so portrait shots aren't sideways.
 - **Duplicate detection**: re-uploading a file you already have stores nothing new
 - **Thumbnails**: WebP thumbnails for photos and videos, generated at upload and regenerated on
   request if missing. Videos get an animated preview when ffmpeg is built with `libwebp`,
@@ -37,6 +40,7 @@ PostgreSQL · jsonwebtoken · ffmpeg
 | `DELETE` | `/media/{id}` | Delete media and its stored file and thumbnail (`204`) |
 | `POST` | `/media/{id}/download` | Download a chunk (`chunk_size` up to 8 MiB, `offset`) |
 | `GET` | `/media/{id}/thumbnail` | Get or generate a thumbnail |
+| `GET` | `/media/{id}/preview` | Photo in a browser-viewable format: the original for JPEG/PNG/GIF/WebP/AVIF/BMP, a JPEG conversion (max 2560 px) for others such as HEIC |
 | `GET` | `/media/{id}/stream` | Stream a video (supports `Range: bytes=a-b`, `a-`, `-n`) |
 
 All `/media` and `/user` routes need an access token. Media routes only return the caller's own
@@ -54,7 +58,7 @@ has a file with the same SHA-256, the new copy is discarded and the response has
 
 ## Running locally
 
-Requirements: Rust, PostgreSQL, `ffmpeg`, and `sqlx-cli`.
+Requirements: Rust, PostgreSQL, `ffmpeg` (7.1 or newer for iPhone HEIC photos), and `sqlx-cli`.
 
 ```bash
 cp env.example .env           # fill in the database, JWT, and port settings

@@ -37,8 +37,16 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install ffmpeg (video metadata and thumbnail tests)
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
+      # Ubuntu's packaged ffmpeg (6.x) can't assemble tiled HEIC (iPhone photos);
+      # that needs 7.1+. Use a static 9.1 build so the HEIC and video tests run.
+      - name: Install ffmpeg 9.1
+        run: |
+          curl -sSL -o /tmp/ffmpeg.tar.xz \
+            https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-n9.1-latest-linux64-gpl-9.1.tar.xz
+          mkdir -p /opt/ffmpeg
+          tar -xJf /tmp/ffmpeg.tar.xz -C /opt/ffmpeg --strip-components=1
+          echo /opt/ffmpeg/bin >> "$GITHUB_PATH"
+          /opt/ffmpeg/bin/ffmpeg -version | head -1
 
       - uses: dtolnay/rust-toolchain@stable
         with:

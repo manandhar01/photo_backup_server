@@ -96,10 +96,12 @@ pub async fn get_thumbnail(
     if !fs::try_exists(&thumbnail_path).await? {
         match media.media_type {
             MediaTypeEnum::Photo => {
+                let metadata = optional_metadata(&state, media.id).await?;
                 PhotoService::generate_photo_thumbnail(
                     &media.filepath,
                     thumbnail_path.clone(),
                     THUMBNAIL_WIDTH,
+                    expected_dims(&metadata),
                 )
                 .await?;
             }
@@ -116,6 +118,50 @@ pub async fn get_thumbnail(
     }
 
     DownloadService::download_thumbnail(&thumbnail_path).await
+}
+
+fn expected_dims(metadata: &Option<MediaMetadataModel>) -> Option<(u32, u32)> {
+    metadata
+        .as_ref()
+        .and_then(|m| PhotoService::expected_dims(m.width, m.height))
+}
+
+/// A photo in a form every browser can display: the original for JPEG, PNG
+/// etc., otherwise (e.g. HEIC) a cached JPEG conversion.
+pub async fn get_preview(
+    State(state): State<Arc<AppState>>,
+    Extension(user): Extension<UserModel>,
+    Path(id): Path<i32>,
+    headers: HeaderMap,
+) -> Result<Response, AppError> {
+    let media = owned_media(&state, id, &user).await?;
+
+    if media.media_type != MediaTypeEnum::Photo {
+        return Err(AppError::NotFound("Preview not found".into()));
+    }
+
+    let metadata = optional_metadata(&state, media.id).await?;
+    let mime_type = metadata
+        .as_ref()
+        .and_then(|m| m.mime_type.clone())
+        .unwrap_or_default();
+
+    if PhotoService::is_browser_displayable(&mime_type) {
+        return DownloadService::stream_media(media, metadata, headers).await;
+    }
+
+    let preview_path = FileService::preview_path(&state.upload_dir, &user, &media.filename)?;
+
+    if !fs::try_exists(&preview_path).await? {
+        PhotoService::generate_photo_preview(
+            &media.filepath,
+            preview_path.clone(),
+            expected_dims(&metadata),
+        )
+        .await?;
+    }
+
+    DownloadService::serve_file(&preview_path, "image/jpeg").await
 }
 
 pub async fn stream_media(
@@ -165,7 +211,13 @@ pub async fn delete_media(
 
     let thumbnail_path = FileService::thumbnail_path(&state.upload_dir, &user, &media.filename)?;
 
-    for path in [std::path::PathBuf::from(&media.filepath), thumbnail_path] {
+    let preview_path = FileService::preview_path(&state.upload_dir, &user, &media.filename)?;
+
+    for path in [
+        std::path::PathBuf::from(&media.filepath),
+        thumbnail_path,
+        preview_path,
+    ] {
         if let Err(e) = fs::remove_file(&path).await {
             if e.kind() != std::io::ErrorKind::NotFound {
                 tracing::warn!(

@@ -288,14 +288,35 @@ impl UploadService {
 
         let thumbnail_path = FileService::thumbnail_path(&state.upload_dir, user, file_name)?;
         let thumbnail = match media_type {
-            MediaTypeEnum::Photo => Some(
-                PhotoService::generate_photo_thumbnail(
-                    &final_path_str,
-                    thumbnail_path,
-                    THUMBNAIL_WIDTH,
+            MediaTypeEnum::Photo => {
+                let expected = PhotoService::expected_dims(metadata.width, metadata.height);
+
+                // Formats like HEIC get a browser-viewable copy now, so the
+                // first view doesn't wait for a conversion.
+                if !PhotoService::is_browser_displayable(&mime_type) {
+                    let preview_path =
+                        FileService::preview_path(&state.upload_dir, user, file_name)?;
+                    if let Err(e) = PhotoService::generate_photo_preview(
+                        &final_path_str,
+                        preview_path,
+                        expected,
+                    )
+                    .await
+                    {
+                        tracing::warn!("Preview generation failed for media {}: {e:?}", media.id);
+                    }
+                }
+
+                Some(
+                    PhotoService::generate_photo_thumbnail(
+                        &final_path_str,
+                        thumbnail_path,
+                        THUMBNAIL_WIDTH,
+                        expected,
+                    )
+                    .await,
                 )
-                .await,
-            ),
+            }
             MediaTypeEnum::Video => Some(
                 VideoService::generate_video_thumbnail(
                     &final_path_str,

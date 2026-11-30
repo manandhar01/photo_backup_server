@@ -1164,3 +1164,222 @@ async fn invalid_upload_id_is_rejected(pool: PgPool) {
         assert_eq!(res.status, StatusCode::BAD_REQUEST, "uploadId {bad:?}");
     }
 }
+
+// ---------------------------------------------------------------- iPhone formats
+
+/// A 64x48 JPEG whose EXIF says "rotate 90° clockwise to display" (orientation 6),
+/// as phones write for portrait shots.
+fn jpeg_with_orientation_6() -> Vec<u8> {
+    let img = image::RgbImage::from_fn(64, 48, |x, _| image::Rgb([x as u8 * 4, 0, 0]));
+    let mut jpeg = std::io::Cursor::new(Vec::new());
+    img.write_to(&mut jpeg, image::ImageFormat::Jpeg).unwrap();
+    let jpeg = jpeg.into_inner();
+
+    // Little-endian TIFF with one IFD0 entry: Orientation (0x0112), SHORT, 1, value 6.
+    let mut tiff = b"II*\0".to_vec();
+    tiff.extend(8u32.to_le_bytes());
+    tiff.extend(1u16.to_le_bytes());
+    tiff.extend(0x0112u16.to_le_bytes());
+    tiff.extend(3u16.to_le_bytes());
+    tiff.extend(1u32.to_le_bytes());
+    tiff.extend(6u32.to_le_bytes());
+    tiff.extend(0u32.to_le_bytes());
+
+    let mut app1 = b"Exif\0\0".to_vec();
+    app1.extend(tiff);
+
+    let mut out = jpeg[..2].to_vec(); // SOI
+    out.extend([0xFF, 0xE1]);
+    out.extend(((app1.len() + 2) as u16).to_be_bytes());
+    out.extend(app1);
+    out.extend(&jpeg[2..]);
+    out
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn portrait_jpeg_thumbnail_is_upright_and_preview_is_original(pool: PgPool) {
+    let app = test_app(pool);
+    let (alice, _) = app.user("alice").await;
+    let jpeg = jpeg_with_orientation_6();
+
+    let id = app
+        .upload_chunk(&alice, "portrait.jpg", 0, 1, &jpeg)
+        .await
+        .json()["media_id"]
+        .as_i64()
+        .unwrap();
+
+    let thumb = app
+        .request(
+            Method::GET,
+            &format!("/media/{id}/thumbnail"),
+            Some(&alice),
+            None,
+            &[],
+        )
+        .await;
+    assert_eq!(thumb.status, StatusCode::OK);
+    let thumb = image::load_from_memory(&thumb.body).unwrap();
+    assert!(
+        thumb.height() > thumb.width(),
+        "stored 64x48 with orientation 6 must display as portrait, got {}x{}",
+        thumb.width(),
+        thumb.height()
+    );
+
+    // Browsers display JPEG (and honour EXIF orientation) themselves.
+    let preview = app
+        .request(
+            Method::GET,
+            &format!("/media/{id}/preview"),
+            Some(&alice),
+            None,
+            &[],
+        )
+        .await;
+    assert_eq!(preview.status, StatusCode::OK);
+    assert_eq!(preview.headers[header::CONTENT_TYPE], "image/jpeg");
+    assert_eq!(&preview.body[..], &jpeg[..]);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn heic_photo_gets_metadata_thumbnail_and_jpeg_preview(pool: PgPool) {
+    if !ffmpeg_available() {
+        eprintln!("skipping: ffmpeg not on PATH");
+        return;
+    }
+
+    let app = test_app(pool);
+    let (alice, _) = app.user("alice").await;
+    let heic = std::fs::read("tests/fixtures/iphone_grid_1024x768.heic").unwrap();
+
+    let id = app
+        .upload_chunk(&alice, "IMG_0001.HEIC", 0, 1, &heic)
+        .await
+        .json()["media_id"]
+        .as_i64()
+        .unwrap();
+
+    let detail = app
+        .request(
+            Method::GET,
+            &format!("/media/{id}"),
+            Some(&alice),
+            None,
+            &[],
+        )
+        .await
+        .json();
+    assert_eq!(detail["media_type"], "Photo");
+    assert_eq!(detail["metadata"]["mime_type"], "image/heif");
+    assert_eq!(detail["metadata"]["width"], 1024);
+    assert_eq!(detail["metadata"]["height"], 768);
+    assert_eq!(detail["metadata"]["taken_at"], "2024-08-17T19:05:00");
+
+    // The preview was made at upload time, not on first request.
+    let previews: Vec<_> = files_under(app.upload_dir.path())
+        .into_iter()
+        .filter(|p| p.to_string_lossy().contains("/previews/"))
+        .collect();
+    assert_eq!(previews.len(), 1, "{previews:?}");
+
+    let thumb = app
+        .request(
+            Method::GET,
+            &format!("/media/{id}/thumbnail"),
+            Some(&alice),
+            None,
+            &[],
+        )
+        .await;
+    assert_eq!(thumb.status, StatusCode::OK);
+    let thumb = image::load_from_memory(&thumb.body).unwrap();
+    assert_eq!(
+        (thumb.width(), thumb.height()),
+        (400, 300),
+        "whole grid, not one tile"
+    );
+
+    let preview = app
+        .request(
+            Method::GET,
+            &format!("/media/{id}/preview"),
+            Some(&alice),
+            None,
+            &[],
+        )
+        .await;
+    assert_eq!(preview.status, StatusCode::OK);
+    assert_eq!(preview.headers[header::CONTENT_TYPE], "image/jpeg");
+    let decoded =
+        image::load_from_memory_with_format(&preview.body, image::ImageFormat::Jpeg).unwrap();
+    assert_eq!((decoded.width(), decoded.height()), (1024, 768));
+
+    // The original is still downloadable unchanged.
+    let original = app
+        .request(
+            Method::GET,
+            &format!("/media/{id}/stream"),
+            Some(&alice),
+            None,
+            &[],
+        )
+        .await;
+    assert_eq!(&original.body[..], &heic[..]);
+
+    // Deleting removes the preview too.
+    let res = app
+        .request(
+            Method::DELETE,
+            &format!("/media/{id}"),
+            Some(&alice),
+            None,
+            &[],
+        )
+        .await;
+    assert_eq!(res.status, StatusCode::NO_CONTENT);
+    assert!(files_under(app.upload_dir.path())
+        .iter()
+        .all(|p| !p.to_string_lossy().contains("/previews/")));
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn preview_is_only_for_photos(pool: PgPool) {
+    let app = test_app(pool);
+    let (alice, _) = app.user("alice").await;
+    let (bob, _) = app.user("bob").await;
+
+    let id = app
+        .upload_chunk(&alice, "notes.bin", 0, 1, b"not an image")
+        .await
+        .json()["media_id"]
+        .as_i64()
+        .unwrap();
+    let res = app
+        .request(
+            Method::GET,
+            &format!("/media/{id}/preview"),
+            Some(&alice),
+            None,
+            &[],
+        )
+        .await;
+    assert_eq!(res.status, StatusCode::NOT_FOUND);
+
+    let photo = app
+        .upload_chunk(&alice, "p.png", 0, 1, &png_variant(3))
+        .await
+        .json()["media_id"]
+        .as_i64()
+        .unwrap();
+    let res = app
+        .request(
+            Method::GET,
+            &format!("/media/{photo}/preview"),
+            Some(&bob),
+            None,
+            &[],
+        )
+        .await;
+    assert_eq!(res.status, StatusCode::NOT_FOUND, "other user");
+}

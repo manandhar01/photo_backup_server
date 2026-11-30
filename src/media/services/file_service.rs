@@ -87,6 +87,23 @@ impl FileService {
             .join(format!("{stem}.webp")))
     }
 
+    /// `{upload_dir}/{user_uuid}/previews/{stem}.jpg`: a browser-viewable copy
+    /// of photos in formats browsers can't display (e.g. HEIC).
+    pub fn preview_path(
+        upload_dir: &Path,
+        user: &UserModel,
+        filename: &str,
+    ) -> Result<PathBuf, AppError> {
+        let stem = Path::new(filename)
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .ok_or_else(|| AppError::InternalServerError("Invalid filename".into()))?;
+
+        Ok(UserService::user_dir(upload_dir, user)
+            .join("previews")
+            .join(format!("{stem}.jpg")))
+    }
+
     /// Opaque, filesystem-safe key for an in-progress upload. Client input is
     /// hashed so it can never influence the path. `upload_id` (sent by the
     /// client per upload) keeps two uploads of the same name and size apart.
