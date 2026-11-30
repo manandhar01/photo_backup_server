@@ -738,3 +738,86 @@ async fn video_upload_has_metadata_thumbnail_and_stream(pool: PgPool) {
     assert_eq!(part.headers[header::CONTENT_TYPE], "video/mp4");
     assert_eq!(&part.body[..], &data[..1024]);
 }
+
+// ---------------------------------------------------------------- users
+
+#[sqlx::test(migrations = "./migrations")]
+async fn users_can_only_see_and_delete_themselves(pool: PgPool) {
+    let app = test_app(pool);
+    let (alice, _) = app.user("alice").await;
+    let (bob, _) = app.user("bob").await;
+
+    let me = app
+        .request(Method::GET, "/user/self", Some(&alice), None, &[])
+        .await
+        .json();
+    let alice_id = me["id"].as_i64().unwrap();
+    let alice_uuid = me["uuid"].as_str().unwrap().to_string();
+
+    // Own account by id and uuid.
+    let res = app
+        .request(
+            Method::GET,
+            &format!("/user/id/{alice_id}"),
+            Some(&alice),
+            None,
+            &[],
+        )
+        .await;
+    assert_eq!(res.status, StatusCode::OK);
+    let res = app
+        .request(
+            Method::GET,
+            &format!("/user/uuid/{alice_uuid}"),
+            Some(&alice),
+            None,
+            &[],
+        )
+        .await;
+    assert_eq!(res.status, StatusCode::OK);
+
+    // Someone else's account, and the seeded system users, are 404.
+    for uri in [
+        format!("/user/id/{alice_id}"),
+        format!("/user/uuid/{alice_uuid}"),
+        "/user/id/1".to_string(),
+    ] {
+        let res = app.request(Method::GET, &uri, Some(&bob), None, &[]).await;
+        assert_eq!(res.status, StatusCode::NOT_FOUND, "GET {uri}");
+    }
+
+    let res = app
+        .request(
+            Method::DELETE,
+            &format!("/user/id/{alice_id}"),
+            Some(&bob),
+            None,
+            &[],
+        )
+        .await;
+    assert_eq!(res.status, StatusCode::NOT_FOUND);
+
+    // Alice is untouched by Bob's attempt.
+    let res = app
+        .request(Method::GET, "/user/self", Some(&alice), None, &[])
+        .await;
+    assert_eq!(res.status, StatusCode::OK);
+
+    // Alice can delete her own account; her token stops working afterwards.
+    let res = app
+        .request(
+            Method::DELETE,
+            &format!("/user/id/{alice_id}"),
+            Some(&alice),
+            None,
+            &[],
+        )
+        .await;
+    assert_eq!(res.status, StatusCode::OK);
+    assert!(!res.json()["deleted_at"].is_null());
+
+    let res = app
+        .request(Method::GET, "/user/self", Some(&alice), None, &[])
+        .await;
+    assert_eq!(res.status, StatusCode::UNAUTHORIZED);
+}

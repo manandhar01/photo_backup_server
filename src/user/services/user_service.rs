@@ -1,7 +1,6 @@
 use chrono::Utc;
 use sqlx::PgPool;
 use std::path::{Path, PathBuf};
-use uuid::Uuid;
 
 use crate::auth::services::AuthService;
 use crate::errors::app_error::AppError;
@@ -44,16 +43,6 @@ impl UserService {
         .await
     }
 
-    pub async fn find_user_by_uuid(pool: &PgPool, uuid: Uuid) -> sqlx::Result<Option<UserModel>> {
-        sqlx::query_as!(
-            UserModel,
-            r#"select * from users where uuid = $1 and deleted_at is null"#,
-            uuid
-        )
-        .fetch_optional(pool)
-        .await
-    }
-
     pub async fn find_user_by_id(pool: &PgPool, user_id: i32) -> sqlx::Result<Option<UserModel>> {
         sqlx::query_as!(
             UserModel,
@@ -70,7 +59,7 @@ impl UserService {
 
         sqlx::query_as!(
             UserModel,
-            r#"update users set deleted_at = $1, updated_at = $1, updated_by = $2 where id = $3 returning *"#,
+            r#"update users set deleted_at = $1, updated_at = $1, updated_by = $2 where id = $3 and deleted_at is null returning *"#,
             now,
             actor_id,
             user_id
