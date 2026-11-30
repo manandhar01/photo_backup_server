@@ -197,9 +197,10 @@ pub fn sync(
         if up_to_date(&meta, &dest) {
             continue;
         }
-        // Stored files only change when repaired, so a changed file may be a
-        // damaged one: keep the previous copy instead of overwriting it.
-        if dest.exists() {
+        // Stored originals only change when repaired, so a changed one may be
+        // damaged: keep the previous copy instead of overwriting it.
+        // Thumbnails and previews are rebuilt from originals; just replace them.
+        if dest.exists() && !derived(rel) {
             set_aside(backup_files, &removed_today, rel)?;
             stats.files_removed += 1;
         }
@@ -219,6 +220,15 @@ pub fn sync(
     }
 
     Ok(stats)
+}
+
+/// Thumbnails and previews (`{user}/thumbnails/…`, `{user}/previews/…`):
+/// generated from the originals, so an old copy is never worth keeping.
+fn derived(rel: &Path) -> bool {
+    matches!(
+        rel.components().nth(1).and_then(|c| c.as_os_str().to_str()),
+        Some("thumbnails" | "previews")
+    )
 }
 
 /// Moves `backup_files/rel` to `removed_today/rel`.
@@ -331,6 +341,23 @@ mod tests {
             fs::read(d.removed.join("2026-12-01/u1/a.jpg")).unwrap(),
             b"aaaa"
         );
+
+        // A regenerated thumbnail just replaces the old one: nothing kept.
+        write(&d.uploads.join("u1/thumbnails/a.webp"), b"smaller");
+        fs::File::options()
+            .write(true)
+            .open(d.uploads.join("u1/thumbnails/a.webp"))
+            .unwrap()
+            .set_modified(SystemTime::now() + std::time::Duration::from_secs(9))
+            .unwrap();
+        let rethumbed = sync(&d.uploads, &d.files, &d.removed, day("2026-12-01")).unwrap();
+        assert_eq!(rethumbed.files_copied, 1);
+        assert_eq!(rethumbed.files_removed, 0);
+        assert_eq!(
+            fs::read(d.files.join("u1/thumbnails/a.webp")).unwrap(),
+            b"smaller"
+        );
+        assert!(!d.removed.join("2026-12-01/u1/thumbnails").exists());
 
         let leftovers: Vec<_> = list_files(&d.files, false).unwrap();
         assert!(leftovers

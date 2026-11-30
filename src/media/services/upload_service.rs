@@ -14,6 +14,7 @@ use crate::media::{
     models::MediaMetadataModel,
     services::{
         FileService, MediaMetadataService, MediaService, PhotoService, TrashService, VideoService,
+        THUMBNAIL_SIZE,
     },
 };
 use crate::storage::services::{DiskService, IntegrityService};
@@ -24,7 +25,6 @@ const MAX_UPLOAD_ID_LEN: usize = 128;
 
 /// Upper bound on chunks per file; with the default 16 MiB chunk limit this is ~1.6 TB.
 pub const MAX_TOTAL_CHUNKS: usize = 100_000;
-const THUMBNAIL_WIDTH: u32 = 400;
 
 pub struct UploadService {}
 
@@ -367,7 +367,6 @@ impl UploadService {
                     PhotoService::generate_photo_thumbnail(
                         &final_path_str,
                         thumbnail_path,
-                        THUMBNAIL_WIDTH,
                         expected,
                     )
                     .await,
@@ -377,7 +376,7 @@ impl UploadService {
                 VideoService::generate_video_thumbnail(
                     &final_path_str,
                     thumbnail_path,
-                    THUMBNAIL_WIDTH,
+                    THUMBNAIL_SIZE,
                 )
                 .await,
             ),

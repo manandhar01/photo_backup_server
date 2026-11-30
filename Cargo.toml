@@ -33,6 +33,9 @@ tower = "0.5.2"
 tower-http = { version = "0.7.1", features = ["cors", "limit"] }
 tracing = "0.1.41"
 tracing-subscriber = { version = "0.3.19", features = ["env-filter", "fmt"] }
+# Lossy WebP for thumbnails (image only encodes lossless WebP). Builds its own
+# libwebp from source; needs a C compiler at build time, nothing at runtime.
+webp = { version = "0.3.1", default-features = false }
 uuid = { version = "1.16.0", features = ["serde", "v4"] }
 
 [dev-dependencies]
