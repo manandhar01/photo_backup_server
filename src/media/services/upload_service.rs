@@ -22,6 +22,16 @@ const THUMBNAIL_WIDTH: u32 = 400;
 
 pub struct UploadService {}
 
+enum UploadOutcome {
+    Created {
+        media_id: i32,
+    },
+    /// The user already has a file with the same SHA-256; the new copy was discarded.
+    Duplicate {
+        media_id: i32,
+    },
+}
+
 /// Keeps the body-limit rejection as 413 instead of folding it into a generic 400.
 fn multipart_error(error: MultipartError, message: &str) -> AppError {
     if error.status() == StatusCode::PAYLOAD_TOO_LARGE {
@@ -59,7 +69,14 @@ impl UploadService {
         fs::write(&part_path, &upload.chunk_data).await?;
         fs::rename(&part_path, &chunk_path).await?;
 
-        let mut file_id = None;
+        let mut response = UploadResponseDto {
+            success: true,
+            message: "Chunk uploaded".into(),
+            chunk_received: upload.chunk_number,
+            file_id: None,
+            media_id: None,
+            duplicate: false,
+        };
 
         if Self::is_upload_complete(&temp_dir, upload.total_chunks).await? {
             // Claim the assembly atomically: only one concurrent request wins the rename.
@@ -83,21 +100,27 @@ impl UploadService {
 
                 let _ = fs::remove_dir_all(&assembling_dir).await;
 
-                if let Err(e) = result {
-                    let _ = fs::remove_file(&final_path).await;
-                    return Err(e);
+                match result {
+                    Ok(UploadOutcome::Created { media_id }) => {
+                        response.message = "Upload complete".into();
+                        response.file_id = Some(file_name);
+                        response.media_id = Some(media_id);
+                    }
+                    Ok(UploadOutcome::Duplicate { media_id }) => {
+                        let _ = fs::remove_file(&final_path).await;
+                        response.message = "Already backed up".into();
+                        response.media_id = Some(media_id);
+                        response.duplicate = true;
+                    }
+                    Err(e) => {
+                        let _ = fs::remove_file(&final_path).await;
+                        return Err(e);
+                    }
                 }
-
-                file_id = Some(file_name);
             }
         }
 
-        Ok(Json(UploadResponseDto {
-            success: true,
-            message: "Chunk uploaded".into(),
-            chunk_received: upload.chunk_number,
-            file_id,
-        }))
+        Ok(Json(response))
     }
 
     async fn parse_multipart(mut multipart: Multipart) -> Result<ChunkUpload, AppError> {
@@ -195,13 +218,23 @@ impl UploadService {
         final_path: &Path,
         file_name: &str,
         upload: &ChunkUpload,
-    ) -> Result<(), AppError> {
+    ) -> Result<UploadOutcome, AppError> {
         Self::assemble_file(chunks_dir, final_path, upload.total_chunks).await?;
 
         let final_path_str = final_path.to_string_lossy().to_string();
         let metadata =
             Self::extract_metadata(final_path.to_path_buf(), upload.original_file_name.clone())
                 .await?;
+
+        if let Some(hash) = metadata.hash.as_deref() {
+            if let Some(existing) = MediaService::find_by_hash(&state.db, user.id, hash).await? {
+                tracing::info!(
+                    "Duplicate upload by user {} matches media {existing}",
+                    user.id
+                );
+                return Ok(UploadOutcome::Duplicate { media_id: existing });
+            }
+        }
 
         let mime_type = metadata
             .mime_type
@@ -248,7 +281,7 @@ impl UploadService {
             tracing::warn!("Thumbnail generation failed for media {}: {e:?}", media.id);
         }
 
-        Ok(())
+        Ok(UploadOutcome::Created { media_id: media.id })
     }
 
     async fn assemble_file(

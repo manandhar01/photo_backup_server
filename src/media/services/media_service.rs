@@ -102,4 +102,39 @@ impl MediaService {
 
         Ok(media)
     }
+
+    /// The user's live media whose file has this SHA-256, if any.
+    pub async fn find_by_hash(
+        pool: &sqlx::PgPool,
+        user_id: i32,
+        hash: &str,
+    ) -> Result<Option<i32>, sqlx::Error> {
+        sqlx::query_scalar!(
+            r#"select m.id from media m join media_metadata mm on mm.media_id = m.id where m.user_id = $1 and m.deleted_at is null and mm.deleted_at is null and mm.hash = $2 order by m.id limit 1"#,
+            user_id,
+            hash
+        )
+        .fetch_optional(pool)
+        .await
+    }
+
+    /// Marks the media deleted; returns false if it was not found or already deleted.
+    pub async fn soft_delete(
+        pool: &sqlx::PgPool,
+        id: i32,
+        user_id: i32,
+    ) -> Result<bool, sqlx::Error> {
+        let actor_id = AuthService::id();
+
+        let result = sqlx::query!(
+            r#"update media set deleted_at = now(), updated_at = now(), updated_by = $3 where id = $1 and user_id = $2 and deleted_at is null"#,
+            id,
+            user_id,
+            actor_id
+        )
+        .execute(pool)
+        .await?;
+
+        Ok(result.rows_affected() == 1)
+    }
 }

@@ -3,7 +3,7 @@ use axum::{
     response::Response,
     Extension, Json,
 };
-use hyper::HeaderMap;
+use hyper::{HeaderMap, StatusCode};
 use std::sync::Arc;
 use tokio::fs;
 
@@ -149,4 +149,33 @@ pub async fn get_media_detail(
     let metadata = optional_metadata(&state, media.id).await?;
 
     Ok(Json((media, metadata).into()))
+}
+
+/// Soft-deletes the media row, then removes the stored file and its thumbnail.
+pub async fn delete_media(
+    State(state): State<Arc<AppState>>,
+    Extension(user): Extension<UserModel>,
+    Path(id): Path<i32>,
+) -> Result<StatusCode, AppError> {
+    let media = owned_media(&state, id, &user).await?;
+
+    if !MediaService::soft_delete(&state.db, media.id, user.id).await? {
+        return Err(AppError::NotFound("Media not found".into()));
+    }
+
+    let thumbnail_path = FileService::thumbnail_path(&state.upload_dir, &user, &media.filename)?;
+
+    for path in [std::path::PathBuf::from(&media.filepath), thumbnail_path] {
+        if let Err(e) = fs::remove_file(&path).await {
+            if e.kind() != std::io::ErrorKind::NotFound {
+                tracing::warn!(
+                    "Failed to remove {} for media {}: {e}",
+                    path.display(),
+                    media.id
+                );
+            }
+        }
+    }
+
+    Ok(StatusCode::NO_CONTENT)
 }

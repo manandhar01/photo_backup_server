@@ -6,4 +6,8 @@ pub struct UploadResponseDto {
     pub message: String,
     pub chunk_received: usize,
     pub file_id: Option<String>,
+    /// Set once the last chunk is in: the new media, or the existing one if `duplicate`.
+    pub media_id: Option<i32>,
+    /// True when the file was already in the user's library and was not stored again.
+    pub duplicate: bool,
 }

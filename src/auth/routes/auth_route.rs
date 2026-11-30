@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use crate::app::AppState;
 use crate::auth::{
-    handlers::{login, refresh_tokens, register, verify},
+    handlers::{login, logout, refresh_tokens, register, verify},
     middlewares::{auth_middleware, refresh_token_middleware},
 };
 
@@ -22,6 +22,7 @@ pub fn auth_routes(app_state: Arc<AppState>) -> Router {
 
     let refresh_tokens_route = Router::new()
         .route("/auth/refresh-tokens", post(refresh_tokens))
+        .route("/auth/logout", post(logout))
         .layer(middleware::from_fn_with_state(
             app_state.clone(),
             refresh_token_middleware,

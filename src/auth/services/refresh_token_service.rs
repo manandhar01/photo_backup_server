@@ -59,6 +59,21 @@ impl RefreshTokenService {
         Ok(new_refresh_token)
     }
 
+    /// Marks the refresh token as used so it can never be exchanged again.
+    /// Revoking a token that is already used is not an error.
+    pub async fn revoke(
+        pool: &PgPool,
+        user: &UserModel,
+        token: &str,
+        expires_at: DateTime<Utc>,
+    ) -> Result<(), AppError> {
+        match Self::black_list_refresh_token(pool, user.id, token, expires_at).await {
+            Ok(_) => Ok(()),
+            Err(sqlx::Error::Database(e)) if e.code().as_deref() == Some("23505") => Ok(()),
+            Err(e) => Err(e.into()),
+        }
+    }
+
     async fn black_list_refresh_token(
         pool: &PgPool,
         user_id: i32,

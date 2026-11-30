@@ -821,3 +821,165 @@ async fn users_can_only_see_and_delete_themselves(pool: PgPool) {
         .await;
     assert_eq!(res.status, StatusCode::UNAUTHORIZED);
 }
+
+// ---------------------------------------------------------------- delete / logout / dedup
+
+fn stored_media_files(root: &Path) -> Vec<std::path::PathBuf> {
+    files_under(root)
+        .into_iter()
+        .filter(|p| {
+            let s = p.to_string_lossy();
+            !s.contains("/temp/") && !s.contains("/thumbnails/")
+        })
+        .collect()
+}
+
+fn thumbnail_files(root: &Path) -> Vec<std::path::PathBuf> {
+    files_under(root)
+        .into_iter()
+        .filter(|p| p.to_string_lossy().contains("/thumbnails/"))
+        .collect()
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn delete_media_removes_row_file_and_thumbnail(pool: PgPool) {
+    let app = test_app(pool);
+    let (alice, _) = app.user("alice").await;
+    let (bob, _) = app.user("bob").await;
+
+    app.upload_file(&alice, "photo.png", &png_bytes(), 1).await;
+    let id = app.first_media_id(&alice).await;
+    assert_eq!(stored_media_files(app.upload_dir.path()).len(), 1);
+    assert_eq!(thumbnail_files(app.upload_dir.path()).len(), 1);
+
+    let res = app
+        .request(
+            Method::DELETE,
+            &format!("/media/{id}"),
+            Some(&bob),
+            None,
+            &[],
+        )
+        .await;
+    assert_eq!(res.status, StatusCode::NOT_FOUND, "other user");
+    assert_eq!(stored_media_files(app.upload_dir.path()).len(), 1);
+
+    let res = app
+        .request(
+            Method::DELETE,
+            &format!("/media/{id}"),
+            Some(&alice),
+            None,
+            &[],
+        )
+        .await;
+    assert_eq!(res.status, StatusCode::NO_CONTENT);
+
+    assert!(stored_media_files(app.upload_dir.path()).is_empty());
+    assert!(thumbnail_files(app.upload_dir.path()).is_empty());
+    assert_eq!(app.list(&alice).await["pagination"]["total"], 0);
+
+    for (method, uri) in [
+        (Method::GET, format!("/media/{id}")),
+        (Method::GET, format!("/media/{id}/stream")),
+        (Method::DELETE, format!("/media/{id}")),
+    ] {
+        let res = app
+            .request(method.clone(), &uri, Some(&alice), None, &[])
+            .await;
+        assert_eq!(res.status, StatusCode::NOT_FOUND, "{method} {uri}");
+    }
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn logout_revokes_the_refresh_token(pool: PgPool) {
+    let app = test_app(pool);
+    let (access, refresh) = app.user("alice").await;
+
+    let res = app
+        .request(Method::POST, "/auth/logout", Some(&access), None, &[])
+        .await;
+    assert_eq!(
+        res.status,
+        StatusCode::UNAUTHORIZED,
+        "needs the refresh token"
+    );
+
+    let res = app
+        .request(Method::POST, "/auth/logout", Some(&refresh), None, &[])
+        .await;
+    assert_eq!(res.status, StatusCode::NO_CONTENT);
+
+    let res = app
+        .request(
+            Method::POST,
+            "/auth/refresh-tokens",
+            Some(&refresh),
+            None,
+            &[],
+        )
+        .await;
+    assert_eq!(
+        res.status,
+        StatusCode::UNAUTHORIZED,
+        "revoked token refreshed"
+    );
+
+    let res = app
+        .request(Method::POST, "/auth/logout", Some(&refresh), None, &[])
+        .await;
+    assert_eq!(res.status, StatusCode::NO_CONTENT, "logout is idempotent");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn duplicate_uploads_are_not_stored_twice(pool: PgPool) {
+    let app = test_app(pool);
+    let (alice, _) = app.user("alice").await;
+    let (bob, _) = app.user("bob").await;
+    let png = png_bytes();
+
+    let first = app.upload_chunk(&alice, "photo.png", 0, 1, &png).await;
+    assert_eq!(first.status, StatusCode::OK);
+    let first = first.json();
+    assert_eq!(first["duplicate"], false);
+    let original_id = first["media_id"].as_i64().unwrap();
+
+    // Same bytes, different name, sent in two chunks.
+    let half = png.len() / 2;
+    let part = app
+        .upload_chunk(&alice, "copy of photo.png", 1, 2, &png[half..])
+        .await;
+    assert_eq!(part.json()["media_id"], Value::Null, "not complete yet");
+    let second = app
+        .upload_chunk(&alice, "copy of photo.png", 0, 2, &png[..half])
+        .await
+        .json();
+    assert_eq!(second["duplicate"], true);
+    assert_eq!(second["message"], "Already backed up");
+    assert_eq!(second["media_id"].as_i64(), Some(original_id));
+
+    assert_eq!(app.list(&alice).await["pagination"]["total"], 1);
+    assert_eq!(stored_media_files(app.upload_dir.path()).len(), 1);
+
+    // Another user's identical file is theirs to keep.
+    let other = app.upload_chunk(&bob, "photo.png", 0, 1, &png).await.json();
+    assert_eq!(other["duplicate"], false);
+
+    // Once deleted, the same file can be uploaded again.
+    let res = app
+        .request(
+            Method::DELETE,
+            &format!("/media/{original_id}"),
+            Some(&alice),
+            None,
+            &[],
+        )
+        .await;
+    assert_eq!(res.status, StatusCode::NO_CONTENT);
+    let again = app
+        .upload_chunk(&alice, "photo.png", 0, 1, &png)
+        .await
+        .json();
+    assert_eq!(again["duplicate"], false);
+    assert_ne!(again["media_id"].as_i64(), Some(original_id));
+}

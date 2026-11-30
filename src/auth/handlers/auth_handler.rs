@@ -1,5 +1,6 @@
 use axum::{
     extract::{ConnectInfo, State},
+    http::StatusCode,
     Extension, Json,
 };
 use axum_extra::{headers::UserAgent, TypedHeader};
@@ -190,6 +191,24 @@ pub async fn refresh_tokens(
     );
 
     Ok(response)
+}
+
+/// Revokes the refresh token sent in the Authorization header. Access tokens
+/// already issued stay valid until they expire (JWT_VALIDITY).
+pub async fn logout(
+    State(state): State<Arc<AppState>>,
+    Extension(refresh_token_payload): Extension<RefreshTokenPayloadDto>,
+    Extension(user): Extension<UserModel>,
+) -> Result<StatusCode, AppError> {
+    let expires_at = Utc
+        .timestamp_opt(refresh_token_payload.exp as i64, 0)
+        .single()
+        .ok_or_else(AppError::internal)?;
+
+    RefreshTokenService::revoke(&state.db, &user, &refresh_token_payload.token, expires_at).await?;
+    info!("Logout: user_id={}", user.id);
+
+    Ok(StatusCode::NO_CONTENT)
 }
 
 pub async fn verify() -> Json<VerifyTokenResponseDto> {
