@@ -1,0 +1,740 @@
+//! End-to-end tests against the real router and a throwaway Postgres database.
+//!
+//! `#[sqlx::test]` creates a fresh database per test (from `DATABASE_URL`) and runs
+//! `./migrations` on it. Uploaded files go to a per-test temp directory.
+
+use axum::{
+    body::{to_bytes, Body, Bytes},
+    extract::connect_info::MockConnectInfo,
+    http::{header, HeaderMap, Method, Request, StatusCode},
+    Router,
+};
+use serde_json::{json, Value};
+use sqlx::PgPool;
+use std::{
+    net::SocketAddr,
+    path::Path,
+    sync::{Arc, Once},
+};
+use tempfile::TempDir;
+use tower::ServiceExt;
+
+use crate::app::{build_router, AppState};
+
+static INIT: Once = Once::new();
+
+struct TestApp {
+    router: Router,
+    upload_dir: TempDir,
+}
+
+struct TestResponse {
+    status: StatusCode,
+    headers: HeaderMap,
+    body: Bytes,
+}
+
+impl TestResponse {
+    fn json(&self) -> Value {
+        serde_json::from_slice(&self.body).unwrap_or(Value::Null)
+    }
+}
+
+fn test_app(pool: PgPool) -> TestApp {
+    INIT.call_once(|| {
+        std::env::set_var("JWT_SECRET", "test-secret");
+    });
+
+    let upload_dir = tempfile::tempdir().expect("temp dir");
+    let state = Arc::new(AppState {
+        db: pool,
+        upload_dir: upload_dir.path().to_path_buf(),
+    });
+
+    let router =
+        build_router(state).layer(MockConnectInfo(SocketAddr::from(([127, 0, 0, 1], 4000))));
+
+    TestApp { router, upload_dir }
+}
+
+impl TestApp {
+    async fn send(&self, request: Request<Body>) -> TestResponse {
+        let response = self.router.clone().oneshot(request).await.unwrap();
+        let status = response.status();
+        let headers = response.headers().clone();
+        let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+
+        TestResponse {
+            status,
+            headers,
+            body,
+        }
+    }
+
+    async fn request(
+        &self,
+        method: Method,
+        uri: &str,
+        token: Option<&str>,
+        body: Option<Value>,
+        extra_headers: &[(&str, &str)],
+    ) -> TestResponse {
+        let mut builder = Request::builder().method(method).uri(uri);
+
+        if let Some(token) = token {
+            builder = builder.header(header::AUTHORIZATION, format!("Bearer {token}"));
+        }
+
+        for (name, value) in extra_headers {
+            builder = builder.header(*name, *value);
+        }
+
+        let body = match body {
+            Some(json) => {
+                builder = builder.header(header::CONTENT_TYPE, "application/json");
+                Body::from(json.to_string())
+            }
+            None => Body::empty(),
+        };
+
+        self.send(builder.body(body).unwrap()).await
+    }
+
+    async fn register(&self, name: &str, password: &str) -> TestResponse {
+        self.request(
+            Method::POST,
+            "/auth/register",
+            None,
+            Some(json!({
+                "email": format!("{name}@example.com"),
+                "username": name,
+                "password": password,
+            })),
+            &[],
+        )
+        .await
+    }
+
+    /// Registers and logs in; returns (access_token, refresh_token).
+    async fn user(&self, name: &str) -> (String, String) {
+        let res = self.register(name, "correct horse").await;
+        assert_eq!(res.status, StatusCode::OK, "register: {:?}", res.json());
+
+        let res = self
+            .request(
+                Method::POST,
+                "/auth/login",
+                None,
+                Some(json!({"email": format!("{name}@example.com"), "password": "correct horse"})),
+                &[],
+            )
+            .await;
+        assert_eq!(res.status, StatusCode::OK, "login: {:?}", res.json());
+
+        let body = res.json();
+        (
+            body["access_token"].as_str().unwrap().to_string(),
+            body["refresh_token"].as_str().unwrap().to_string(),
+        )
+    }
+
+    async fn upload_chunk(
+        &self,
+        token: &str,
+        file_name: &str,
+        chunk_number: usize,
+        total_chunks: usize,
+        data: &[u8],
+    ) -> TestResponse {
+        let boundary = "test-boundary-7MA4YWxkTrZu0gW";
+        let mut body = Vec::new();
+
+        for (name, value) in [
+            ("fileName", file_name.to_string()),
+            ("chunkNumber", chunk_number.to_string()),
+            ("totalChunks", total_chunks.to_string()),
+        ] {
+            body.extend_from_slice(
+                format!(
+                    "--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n"
+                )
+                .as_bytes(),
+            );
+        }
+
+        body.extend_from_slice(
+            format!(
+                "--{boundary}\r\nContent-Disposition: form-data; name=\"chunk\"; filename=\"blob\"\r\nContent-Type: application/octet-stream\r\n\r\n"
+            )
+            .as_bytes(),
+        );
+        body.extend_from_slice(data);
+        body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+
+        let request = Request::builder()
+            .method(Method::POST)
+            .uri("/media")
+            .header(header::AUTHORIZATION, format!("Bearer {token}"))
+            .header(
+                header::CONTENT_TYPE,
+                format!("multipart/form-data; boundary={boundary}"),
+            )
+            .body(Body::from(body))
+            .unwrap();
+
+        self.send(request).await
+    }
+
+    /// Uploads `data` split into `parts` chunks, sending them in reverse order.
+    async fn upload_file(&self, token: &str, file_name: &str, data: &[u8], parts: usize) {
+        let chunk_len = data.len().div_ceil(parts);
+        let chunks: Vec<&[u8]> = data.chunks(chunk_len).collect();
+        assert_eq!(chunks.len(), parts);
+
+        for (i, chunk) in chunks.iter().enumerate().rev() {
+            let res = self.upload_chunk(token, file_name, i, parts, chunk).await;
+            assert_eq!(res.status, StatusCode::OK, "chunk {i}: {:?}", res.json());
+        }
+    }
+
+    async fn list(&self, token: &str) -> Value {
+        let res = self
+            .request(
+                Method::POST,
+                "/media/list",
+                Some(token),
+                Some(json!({})),
+                &[],
+            )
+            .await;
+        assert_eq!(res.status, StatusCode::OK, "list: {:?}", res.json());
+        res.json()
+    }
+
+    async fn first_media_id(&self, token: &str) -> i64 {
+        self.list(token).await["data"][0]["id"].as_i64().unwrap()
+    }
+}
+
+fn png_bytes() -> Vec<u8> {
+    let img = image::RgbImage::from_fn(64, 48, |x, y| image::Rgb([x as u8 * 4, y as u8 * 5, 128]));
+    let mut out = std::io::Cursor::new(Vec::new());
+    img.write_to(&mut out, image::ImageFormat::Png).unwrap();
+    out.into_inner()
+}
+
+fn files_under(dir: &Path) -> Vec<std::path::PathBuf> {
+    let mut found = Vec::new();
+    if let Ok(entries) = std::fs::read_dir(dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                found.extend(files_under(&path));
+            } else {
+                found.push(path);
+            }
+        }
+    }
+    found
+}
+
+// ---------------------------------------------------------------- auth
+
+#[sqlx::test(migrations = "./migrations")]
+async fn register_login_and_self(pool: PgPool) {
+    let app = test_app(pool);
+    let (access, _) = app.user("alice").await;
+
+    let res = app
+        .request(Method::GET, "/user/self", Some(&access), None, &[])
+        .await;
+    assert_eq!(res.status, StatusCode::OK);
+    assert_eq!(res.json()["username"], "alice");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn register_rejects_duplicates_and_bad_input(pool: PgPool) {
+    let app = test_app(pool);
+    app.user("alice").await;
+
+    let res = app.register("alice", "another password").await;
+    assert_eq!(res.status, StatusCode::CONFLICT);
+
+    let res = app.register("bob", "short").await;
+    assert_eq!(res.status, StatusCode::BAD_REQUEST);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn wrong_password_is_unauthorized(pool: PgPool) {
+    let app = test_app(pool);
+    app.user("alice").await;
+
+    let res = app
+        .request(
+            Method::POST,
+            "/auth/login",
+            None,
+            Some(json!({"email": "alice@example.com", "password": "wrong password"})),
+            &[],
+        )
+        .await;
+    assert_eq!(res.status, StatusCode::UNAUTHORIZED);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn refresh_token_rotates_and_cannot_be_reused(pool: PgPool) {
+    let app = test_app(pool);
+    let (_, refresh) = app.user("alice").await;
+
+    let first = app
+        .request(
+            Method::POST,
+            "/auth/refresh-tokens",
+            Some(&refresh),
+            None,
+            &[],
+        )
+        .await;
+    assert_eq!(first.status, StatusCode::OK, "{:?}", first.json());
+    let new_refresh = first.json()["refresh_token"].as_str().unwrap().to_string();
+    assert_ne!(new_refresh, refresh);
+
+    let reused = app
+        .request(
+            Method::POST,
+            "/auth/refresh-tokens",
+            Some(&refresh),
+            None,
+            &[],
+        )
+        .await;
+    assert_eq!(reused.status, StatusCode::UNAUTHORIZED);
+
+    // The rotated token still works.
+    let next = app
+        .request(
+            Method::POST,
+            "/auth/refresh-tokens",
+            Some(&new_refresh),
+            None,
+            &[],
+        )
+        .await;
+    assert_eq!(next.status, StatusCode::OK, "{:?}", next.json());
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn token_kinds_are_not_interchangeable(pool: PgPool) {
+    let app = test_app(pool);
+    let (access, refresh) = app.user("alice").await;
+
+    let res = app
+        .request(
+            Method::POST,
+            "/auth/refresh-tokens",
+            Some(&access),
+            None,
+            &[],
+        )
+        .await;
+    assert_eq!(res.status, StatusCode::UNAUTHORIZED);
+
+    let res = app
+        .request(Method::GET, "/user/self", Some(&refresh), None, &[])
+        .await;
+    assert_eq!(res.status, StatusCode::UNAUTHORIZED);
+}
+
+// ---------------------------------------------------------------- media
+
+#[sqlx::test(migrations = "./migrations")]
+async fn chunked_upload_assembles_file_and_lists_per_user(pool: PgPool) {
+    let app = test_app(pool);
+    let (alice, _) = app.user("alice").await;
+    let (bob, _) = app.user("bob").await;
+
+    let data: Vec<u8> = (0..10_000u32).map(|i| (i % 251) as u8).collect();
+    app.upload_file(&alice, "notes.bin", &data, 3).await;
+
+    let alice_list = app.list(&alice).await;
+    assert_eq!(alice_list["pagination"]["total"], 1);
+    assert_eq!(alice_list["data"].as_array().unwrap().len(), 1);
+
+    let bob_list = app.list(&bob).await;
+    assert_eq!(bob_list["pagination"]["total"], 0);
+    assert!(bob_list["data"].as_array().unwrap().is_empty());
+
+    let filepath = alice_list["data"][0]["filepath"].as_str().unwrap();
+    assert_eq!(std::fs::read(filepath).unwrap(), data);
+
+    // Temp chunks are cleaned up after assembly.
+    let leftovers: Vec<_> = files_under(app.upload_dir.path())
+        .into_iter()
+        .filter(|p| p.to_string_lossy().contains("/temp/"))
+        .collect();
+    assert!(leftovers.is_empty(), "{leftovers:?}");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn upload_rejects_invalid_chunk_numbers(pool: PgPool) {
+    let app = test_app(pool);
+    let (alice, _) = app.user("alice").await;
+
+    let res = app.upload_chunk(&alice, "a.bin", 3, 3, b"data").await;
+    assert_eq!(res.status, StatusCode::BAD_REQUEST);
+
+    let res = app.upload_chunk(&alice, "a.bin", 0, 0, b"data").await;
+    assert_eq!(res.status, StatusCode::BAD_REQUEST);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn upload_file_name_cannot_escape_user_dir(pool: PgPool) {
+    let app = test_app(pool);
+    let (alice, _) = app.user("alice").await;
+
+    // Two chunks so the first request leaves a temp dir behind for inspection.
+    let res = app
+        .upload_chunk(&alice, "../../../escaped", 0, 2, b"first")
+        .await;
+    assert_eq!(res.status, StatusCode::OK);
+
+    let root = app.upload_dir.path();
+    let parent = root.parent().unwrap();
+    assert!(!parent.join("escaped").exists());
+
+    let res = app
+        .upload_chunk(&alice, "../../../escaped", 1, 2, b"second")
+        .await;
+    assert_eq!(res.status, StatusCode::OK);
+
+    for path in files_under(root) {
+        assert!(path.starts_with(root), "{path:?} escaped {root:?}");
+    }
+    assert!(!parent.join("escaped").exists());
+
+    let list = app.list(&alice).await;
+    let stored = list["data"][0]["filename"].as_str().unwrap();
+    assert!(!stored.contains('/'), "{stored}");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn other_users_media_is_not_found(pool: PgPool) {
+    let app = test_app(pool);
+    let (alice, _) = app.user("alice").await;
+    let (bob, _) = app.user("bob").await;
+
+    app.upload_file(&alice, "photo.png", &png_bytes(), 1).await;
+    let id = app.first_media_id(&alice).await;
+
+    let cases = [
+        (Method::GET, format!("/media/{id}"), None),
+        (Method::GET, format!("/media/{id}/thumbnail"), None),
+        (Method::GET, format!("/media/{id}/stream"), None),
+        (
+            Method::POST,
+            format!("/media/{id}/download"),
+            Some(json!({"chunk_size": 10, "offset": 0})),
+        ),
+    ];
+
+    for (method, uri, body) in cases {
+        let owner = app
+            .request(method.clone(), &uri, Some(&alice), body.clone(), &[])
+            .await;
+        assert!(
+            owner.status.is_success(),
+            "{method} {uri} owner: {}",
+            owner.status
+        );
+
+        let other = app
+            .request(method.clone(), &uri, Some(&bob), body, &[])
+            .await;
+        assert_eq!(
+            other.status,
+            StatusCode::NOT_FOUND,
+            "{method} {uri} other user"
+        );
+    }
+
+    let missing = app
+        .request(Method::GET, "/media/999999", Some(&alice), None, &[])
+        .await;
+    assert_eq!(missing.status, StatusCode::NOT_FOUND);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn photo_upload_has_metadata_and_webp_thumbnail(pool: PgPool) {
+    let app = test_app(pool);
+    let (alice, _) = app.user("alice").await;
+
+    app.upload_file(&alice, "photo.png", &png_bytes(), 2).await;
+    let id = app.first_media_id(&alice).await;
+
+    let detail = app
+        .request(
+            Method::GET,
+            &format!("/media/{id}"),
+            Some(&alice),
+            None,
+            &[],
+        )
+        .await;
+    assert_eq!(detail.status, StatusCode::OK);
+    let detail = detail.json();
+    assert_eq!(detail["media_type"], "Photo");
+    assert_eq!(detail["metadata"]["mime_type"], "image/png");
+    assert_eq!(detail["metadata"]["width"], 64);
+    assert_eq!(detail["metadata"]["original_filename"], "photo.png");
+
+    let thumb = app
+        .request(
+            Method::GET,
+            &format!("/media/{id}/thumbnail"),
+            Some(&alice),
+            None,
+            &[],
+        )
+        .await;
+    assert_eq!(thumb.status, StatusCode::OK);
+    assert_eq!(thumb.headers[header::CONTENT_TYPE], "image/webp");
+    assert_eq!(&thumb.body[8..12], b"WEBP");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn download_chunk_is_bounded(pool: PgPool) {
+    let app = test_app(pool);
+    let (alice, _) = app.user("alice").await;
+
+    let data: Vec<u8> = (0..1000u32).map(|i| (i % 256) as u8).collect();
+    app.upload_file(&alice, "data.bin", &data, 1).await;
+    let id = app.first_media_id(&alice).await;
+    let uri = format!("/media/{id}/download");
+
+    let res = app
+        .request(
+            Method::POST,
+            &uri,
+            Some(&alice),
+            Some(json!({"chunk_size": 100, "offset": 950})),
+            &[],
+        )
+        .await;
+    assert_eq!(res.status, StatusCode::OK);
+    assert_eq!(&res.body[..], &data[950..]);
+    assert_eq!(res.headers[header::CONTENT_RANGE], "bytes 950-999/1000");
+
+    let res = app
+        .request(
+            Method::POST,
+            &uri,
+            Some(&alice),
+            Some(json!({"chunk_size": 100, "offset": 1000})),
+            &[],
+        )
+        .await;
+    assert_eq!(res.status, StatusCode::NO_CONTENT);
+
+    let res = app
+        .request(
+            Method::POST,
+            &uri,
+            Some(&alice),
+            Some(json!({"chunk_size": 1usize << 40, "offset": 0})),
+            &[],
+        )
+        .await;
+    assert_eq!(res.status, StatusCode::BAD_REQUEST);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn stream_honours_ranges(pool: PgPool) {
+    let app = test_app(pool);
+    let (alice, _) = app.user("alice").await;
+
+    let data: Vec<u8> = (0..1000u32).map(|i| (i % 256) as u8).collect();
+    app.upload_file(&alice, "clip.bin", &data, 1).await;
+    let id = app.first_media_id(&alice).await;
+    let uri = format!("/media/{id}/stream");
+
+    let full = app
+        .request(Method::GET, &uri, Some(&alice), None, &[])
+        .await;
+    assert_eq!(full.status, StatusCode::OK);
+    assert_eq!(&full.body[..], &data[..]);
+
+    let open = app
+        .request(
+            Method::GET,
+            &uri,
+            Some(&alice),
+            None,
+            &[("range", "bytes=0-")],
+        )
+        .await;
+    assert_eq!(open.status, StatusCode::PARTIAL_CONTENT);
+    assert_eq!(open.body.len(), 1000);
+
+    let head = app
+        .request(
+            Method::GET,
+            &uri,
+            Some(&alice),
+            None,
+            &[("range", "bytes=0-99")],
+        )
+        .await;
+    assert_eq!(head.status, StatusCode::PARTIAL_CONTENT);
+    assert_eq!(&head.body[..], &data[..100]);
+    assert_eq!(head.headers[header::CONTENT_RANGE], "bytes 0-99/1000");
+
+    let tail = app
+        .request(
+            Method::GET,
+            &uri,
+            Some(&alice),
+            None,
+            &[("range", "bytes=-10")],
+        )
+        .await;
+    assert_eq!(tail.status, StatusCode::PARTIAL_CONTENT);
+    assert_eq!(&tail.body[..], &data[990..]);
+
+    let beyond = app
+        .request(
+            Method::GET,
+            &uri,
+            Some(&alice),
+            None,
+            &[("range", "bytes=5000-")],
+        )
+        .await;
+    assert_eq!(beyond.status, StatusCode::RANGE_NOT_SATISFIABLE);
+    assert_eq!(beyond.headers[header::CONTENT_RANGE], "bytes */1000");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn list_validates_pagination(pool: PgPool) {
+    let app = test_app(pool);
+    let (alice, _) = app.user("alice").await;
+
+    for body in [
+        json!({"limit": 0}),
+        json!({"limit": 1000}),
+        json!({"offset": -1}),
+    ] {
+        let res = app
+            .request(
+                Method::POST,
+                "/media/list",
+                Some(&alice),
+                Some(body.clone()),
+                &[],
+            )
+            .await;
+        assert_eq!(res.status, StatusCode::BAD_REQUEST, "{body}");
+    }
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn oversized_chunk_is_payload_too_large(pool: PgPool) {
+    let app = test_app(pool);
+    let (alice, _) = app.user("alice").await;
+
+    let too_big = vec![0u8; crate::config::get_max_chunk_bytes() + 128 * 1024];
+    let res = app.upload_chunk(&alice, "huge.bin", 0, 1, &too_big).await;
+    assert_eq!(res.status, StatusCode::PAYLOAD_TOO_LARGE);
+}
+
+fn ffmpeg_available() -> bool {
+    std::process::Command::new("ffmpeg")
+        .arg("-version")
+        .output()
+        .is_ok_and(|o| o.status.success())
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn video_upload_has_metadata_thumbnail_and_stream(pool: PgPool) {
+    if !ffmpeg_available() {
+        eprintln!("skipping: ffmpeg not on PATH");
+        return;
+    }
+
+    let app = test_app(pool);
+    let (alice, _) = app.user("alice").await;
+
+    let clip = app.upload_dir.path().join("source.mp4");
+    let status = std::process::Command::new("ffmpeg")
+        .args(["-y", "-hide_banner", "-loglevel", "error"])
+        .args([
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc=size=320x240:rate=25",
+            "-t",
+            "3",
+        ])
+        .args(["-pix_fmt", "yuv420p"])
+        .arg(&clip)
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let data = std::fs::read(&clip).unwrap();
+    std::fs::remove_file(&clip).unwrap();
+
+    app.upload_file(&alice, "clip.mp4", &data, 3).await;
+    let id = app.first_media_id(&alice).await;
+
+    // Generated during upload, before any thumbnail request.
+    let thumbs: Vec<_> = files_under(app.upload_dir.path())
+        .into_iter()
+        .filter(|p| p.to_string_lossy().contains("/thumbnails/"))
+        .collect();
+    assert_eq!(thumbs.len(), 1, "{thumbs:?}");
+
+    let detail = app
+        .request(
+            Method::GET,
+            &format!("/media/{id}"),
+            Some(&alice),
+            None,
+            &[],
+        )
+        .await
+        .json();
+    assert_eq!(detail["media_type"], "Video");
+    assert_eq!(detail["metadata"]["width"], 320);
+    assert_eq!(detail["metadata"]["height"], 240);
+    assert_eq!(
+        detail["metadata"]["duration"].as_f64().unwrap().round(),
+        3.0
+    );
+
+    // Delete it to force on-demand regeneration.
+    std::fs::remove_file(&thumbs[0]).unwrap();
+    let thumb = app
+        .request(
+            Method::GET,
+            &format!("/media/{id}/thumbnail"),
+            Some(&alice),
+            None,
+            &[],
+        )
+        .await;
+    assert_eq!(thumb.status, StatusCode::OK);
+    assert_eq!(thumb.headers[header::CONTENT_TYPE], "image/webp");
+    assert_eq!(&thumb.body[8..12], b"WEBP");
+
+    let part = app
+        .request(
+            Method::GET,
+            &format!("/media/{id}/stream"),
+            Some(&alice),
+            None,
+            &[("range", "bytes=0-1023")],
+        )
+        .await;
+    assert_eq!(part.status, StatusCode::PARTIAL_CONTENT);
+    assert_eq!(part.headers[header::CONTENT_TYPE], "video/mp4");
+    assert_eq!(&part.body[..], &data[..1024]);
+}

@@ -29,7 +29,13 @@ pub fn get_refresh_token_expiry() -> i64 {
         .unwrap_or(default_value)
 }
 
-pub const UPLOAD_DIR: &str = "./uploads";
+pub fn get_upload_dir() -> std::path::PathBuf {
+    env::var("UPLOAD_DIR")
+        .ok()
+        .filter(|v| !v.trim().is_empty())
+        .unwrap_or_else(|| "./uploads".to_string())
+        .into()
+}
 
 pub fn get_max_chunk_bytes() -> usize {
     let default_value = 16 * 1024 * 1024;

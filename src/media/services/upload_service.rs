@@ -7,7 +7,6 @@ use std::path::{Path, PathBuf};
 use tokio::{fs, io::AsyncWriteExt};
 
 use crate::app::AppState;
-use crate::config::UPLOAD_DIR;
 use crate::errors::app_error::AppError;
 use crate::media::{
     dtos::UploadResponseDto,
@@ -47,8 +46,7 @@ impl UploadService {
     ) -> Result<Json<UploadResponseDto>, AppError> {
         let upload = Self::parse_multipart(multipart).await?;
 
-        let user_dir =
-            UserService::create_user_directory(std::path::Path::new(UPLOAD_DIR), user).await?;
+        let user_dir = UserService::create_user_directory(&state.upload_dir, user).await?;
         let session_key =
             FileService::upload_session_key(&upload.original_file_name, upload.total_chunks);
         let temp_dir = user_dir.join("temp").join(&session_key);
@@ -224,8 +222,7 @@ impl UploadService {
             tracing::error!("Failed to save metadata for media {}: {e}", media.id);
         }
 
-        let thumbnail_path =
-            FileService::thumbnail_path(std::path::Path::new(UPLOAD_DIR), user, file_name)?;
+        let thumbnail_path = FileService::thumbnail_path(&state.upload_dir, user, file_name)?;
         let thumbnail = match media_type {
             MediaTypeEnum::Photo => Some(
                 PhotoService::generate_photo_thumbnail(

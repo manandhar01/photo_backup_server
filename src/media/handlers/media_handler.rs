@@ -8,7 +8,6 @@ use std::sync::Arc;
 use tokio::fs;
 
 use crate::app::AppState;
-use crate::config::UPLOAD_DIR;
 use crate::errors::app_error::AppError;
 use crate::media::{
     dtos::{
@@ -92,8 +91,7 @@ pub async fn get_thumbnail(
         return Err(AppError::NotFound("Thumbnail not found".into()));
     }
 
-    let thumbnail_path =
-        FileService::thumbnail_path(std::path::Path::new(UPLOAD_DIR), &user, &media.filename)?;
+    let thumbnail_path = FileService::thumbnail_path(&state.upload_dir, &user, &media.filename)?;
 
     if !fs::try_exists(&thumbnail_path).await? {
         match media.media_type {

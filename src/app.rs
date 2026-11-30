@@ -3,11 +3,11 @@ use axum::{
     Router,
 };
 use sqlx::{postgres::PgPoolOptions, PgPool};
-use std::sync::Arc;
+use std::{path::PathBuf, sync::Arc};
 use tower_http::cors::{Any, CorsLayer};
 
 use crate::auth::routes::auth_routes;
-use crate::config::get_frontend_origins;
+use crate::config::{get_frontend_origins, get_upload_dir};
 use crate::media::routes::media_routes;
 use crate::test::routes::test_routes;
 use crate::user::routes::user_routes;
@@ -15,6 +15,7 @@ use crate::user::routes::user_routes;
 #[derive(Debug, Clone)]
 pub struct AppState {
     pub db: PgPool,
+    pub upload_dir: PathBuf,
 }
 
 pub async fn create_app() -> Router {
@@ -34,14 +35,20 @@ pub async fn create_app() -> Router {
         }
     };
 
-    let state = Arc::new(AppState { db: pool });
+    let state = Arc::new(AppState {
+        db: pool,
+        upload_dir: get_upload_dir(),
+    });
 
+    build_router(state).layer(cors_layer())
+}
+
+pub fn build_router(state: Arc<AppState>) -> Router {
     Router::new()
         .merge(test_routes())
         .merge(auth_routes(state.clone()))
         .merge(user_routes(state.clone()))
         .merge(media_routes(state))
-        .layer(cors_layer())
 }
 
 fn cors_layer() -> CorsLayer {
