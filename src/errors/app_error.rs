@@ -8,6 +8,7 @@ pub enum AppError {
     Unauthorized(String),
     NotFound(String),
     Conflict(String),
+    PayloadTooLarge(String),
     RangeNotSatisfiable(u64),
     InternalServerError(String),
     EndOfFile,

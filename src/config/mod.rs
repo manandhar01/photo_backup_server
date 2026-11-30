@@ -29,6 +29,26 @@ pub fn get_refresh_token_expiry() -> i64 {
         .unwrap_or(default_value)
 }
 
+pub const UPLOAD_DIR: &str = "./uploads";
+
+pub fn get_max_chunk_bytes() -> usize {
+    let default_value = 16 * 1024 * 1024;
+
+    env::var("MAX_CHUNK_BYTES")
+        .ok()
+        .and_then(|v| v.parse::<usize>().ok())
+        .unwrap_or(default_value)
+}
+
+pub fn get_frontend_origins() -> Vec<String> {
+    env::var("FRONTEND_ORIGIN")
+        .unwrap_or_default()
+        .split(',')
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

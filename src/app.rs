@@ -1,9 +1,13 @@
-use axum::Router;
+use axum::{
+    http::{HeaderValue, Method},
+    Router,
+};
 use sqlx::{postgres::PgPoolOptions, PgPool};
 use std::sync::Arc;
-use tower_http::cors::CorsLayer;
+use tower_http::cors::{Any, CorsLayer};
 
 use crate::auth::routes::auth_routes;
+use crate::config::get_frontend_origins;
 use crate::media::routes::media_routes;
 use crate::test::routes::test_routes;
 use crate::user::routes::user_routes;
@@ -21,32 +25,44 @@ pub async fn create_app() -> Router {
         .await
     {
         Ok(pool) => {
-            println!("Connection to the database is successful!");
+            tracing::info!("Connection to the database is successful");
             pool
         }
         Err(err) => {
-            println!("Failed to connect to the database: {err}");
+            tracing::error!("Failed to connect to the database: {err}");
             std::process::exit(1)
         }
     };
 
-    let app_state = Arc::new(AppState { db: pool.clone() });
-
-    // let frontend_origin =
-    //     std::env::var("FRONTEND_ORIGIN").unwrap_or("http://localhost:3000".to_string());
-    // let allowed_origins = [frontend_origin.parse().unwrap()];
-    //
-    // let cors = CorsLayer::new()
-    //     .allow_origin(allowed_origins)
-    //     .allow_methods(Any)
-    //     .allow_headers(Any);
-
-    let cors = CorsLayer::very_permissive();
+    let state = Arc::new(AppState { db: pool });
 
     Router::new()
         .merge(test_routes())
-        .merge(auth_routes(app_state.clone()))
-        .merge(user_routes(app_state.clone()))
-        .merge(media_routes(app_state.clone()))
-        .layer(cors)
+        .merge(auth_routes(state.clone()))
+        .merge(user_routes(state.clone()))
+        .merge(media_routes(state))
+        .layer(cors_layer())
+}
+
+fn cors_layer() -> CorsLayer {
+    let origins: Vec<HeaderValue> = get_frontend_origins()
+        .iter()
+        .filter_map(|origin| match origin.parse() {
+            Ok(value) => Some(value),
+            Err(_) => {
+                tracing::warn!("Ignoring invalid FRONTEND_ORIGIN entry: {origin}");
+                None
+            }
+        })
+        .collect();
+
+    if origins.is_empty() {
+        tracing::warn!("FRONTEND_ORIGIN is not set; CORS allows any origin");
+        return CorsLayer::very_permissive();
+    }
+
+    CorsLayer::new()
+        .allow_origin(origins)
+        .allow_methods([Method::GET, Method::POST, Method::DELETE, Method::OPTIONS])
+        .allow_headers(Any)
 }

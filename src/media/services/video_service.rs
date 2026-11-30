@@ -1,12 +1,12 @@
 use ffprobe::ffprobe;
 use std::{
-    fs,
-    path::Path,
-    process::{Command, Stdio},
+    path::{Path, PathBuf},
+    process::Stdio,
 };
+use tokio::process::Command;
 
+use crate::errors::app_error::AppError;
 use crate::media::models::MediaMetadataModel;
-use crate::user::models::UserModel;
 
 pub struct VideoService {}
 
@@ -48,54 +48,120 @@ impl VideoService {
                 }
             }
             Err(e) => {
-                eprintln!("Could not analyze file with ffprobe: {e}");
+                tracing::warn!("Could not analyze file with ffprobe: {e}");
             }
         }
     }
 
+    /// WebP thumbnail for a video: an animated preview when ffmpeg can encode WebP,
+    /// otherwise a still frame encoded by the `image` crate. Returns the thumbnail path.
     pub async fn generate_video_thumbnail(
         filepath: &str,
-        filename: &str,
+        thumbnail_path: PathBuf,
         max_width: u32,
-        user: &UserModel,
-    ) -> Result<String, Box<dyn std::error::Error>> {
-        let output_path = format!("./uploads/{}/thumbnails", user.uuid);
-        fs::create_dir_all(&output_path)?;
-
-        let stem = Path::new(filename)
-            .file_stem() // gets the filename without extension
-            .and_then(|s| s.to_str())
-            .ok_or("Invalid filename")?;
-
-        let thumbnail_path = format!("{output_path}/{stem}.webp");
-
-        let status = Command::new("ffmpeg")
-            .args([
-                "-y",
-                "-hide_banner",
-                "-loglevel",
-                "error",
-                "-ss",
-                "00:00:01",
-                "-t",
-                "3",
-                "-i",
-                filepath,
-                "-vf",
-                &format!("fps=10, scale={max_width}:-1:flags=lanczos"),
-                "-loop",
-                "0",
-                &thumbnail_path,
-            ])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()?;
-
-        if !status.success() {
-            return Err("Failed to generate WebP thumbnail".into());
+    ) -> Result<PathBuf, AppError> {
+        if let Some(parent) = thumbnail_path.parent() {
+            tokio::fs::create_dir_all(parent).await?;
         }
 
+        match Self::animated_preview(filepath, &thumbnail_path, max_width).await {
+            Ok(()) => return Ok(thumbnail_path),
+            Err(reason) => {
+                // Common cause: an ffmpeg build without libwebp. Fall back to a still frame.
+                tracing::info!("Animated WebP preview unavailable ({reason}); using a still frame");
+                let _ = tokio::fs::remove_file(&thumbnail_path).await;
+            }
+        }
+
+        let frame = Self::extract_frame_png(filepath, max_width).await?;
+        let output = thumbnail_path.clone();
+
+        tokio::task::spawn_blocking(move || -> Result<(), AppError> {
+            image::load_from_memory(&frame)
+                .and_then(|img| img.save(&output))
+                .map_err(|e| {
+                    tracing::warn!("Failed to encode video thumbnail: {e}");
+                    AppError::InternalServerError("Failed to generate thumbnail".into())
+                })
+        })
+        .await
+        .map_err(|_| AppError::internal())??;
+
         Ok(thumbnail_path)
+    }
+
+    /// Short animated WebP preview, encoded by ffmpeg (needs ffmpeg built with libwebp).
+    async fn animated_preview(
+        filepath: &str,
+        thumbnail_path: &Path,
+        max_width: u32,
+    ) -> Result<(), String> {
+        let output = Command::new("ffmpeg")
+            .args(["-y", "-hide_banner", "-loglevel", "error"])
+            .args(["-ss", "00:00:01", "-t", "3", "-i"])
+            .arg(filepath)
+            .args([
+                "-vf",
+                &format!("fps=10,scale={max_width}:-1:flags=lanczos"),
+                "-loop",
+                "0",
+            ])
+            .arg(thumbnail_path)
+            .stdin(Stdio::null())
+            .output()
+            .await
+            .map_err(|e| format!("could not run ffmpeg: {e}"))?;
+
+        let produced = tokio::fs::metadata(thumbnail_path)
+            .await
+            .map(|m| m.len() > 0)
+            .unwrap_or(false);
+
+        if output.status.success() && produced {
+            Ok(())
+        } else {
+            Err(last_line(&output.stderr))
+        }
+    }
+
+    /// One frame as PNG on stdout; tries 1s in, then the first frame for very short clips.
+    async fn extract_frame_png(filepath: &str, max_width: u32) -> Result<Vec<u8>, AppError> {
+        let mut last_error = String::new();
+
+        for seek in ["00:00:01", "00:00:00"] {
+            let output = Command::new("ffmpeg")
+                .args(["-hide_banner", "-loglevel", "error", "-ss", seek, "-i"])
+                .arg(filepath)
+                .args([
+                    "-frames:v",
+                    "1",
+                    "-vf",
+                    &format!("scale={max_width}:-1:flags=lanczos"),
+                    "-f",
+                    "image2pipe",
+                    "-c:v",
+                    "png",
+                    "-",
+                ])
+                .stdin(Stdio::null())
+                .output()
+                .await
+                .map_err(|e| {
+                    tracing::warn!("Failed to run ffmpeg: {e}");
+                    AppError::InternalServerError("Failed to generate thumbnail".into())
+                })?;
+
+            if output.status.success() && !output.stdout.is_empty() {
+                return Ok(output.stdout);
+            }
+
+            last_error = last_line(&output.stderr);
+        }
+
+        tracing::warn!("ffmpeg could not extract a frame from {filepath}: {last_error}");
+        Err(AppError::InternalServerError(
+            "Failed to generate thumbnail".into(),
+        ))
     }
 
     fn parse_ffmpeg_rational(rate: &str) -> Option<f32> {
@@ -110,4 +176,14 @@ impl VideoService {
         }
         None
     }
+}
+
+fn last_line(stderr: &[u8]) -> String {
+    String::from_utf8_lossy(stderr)
+        .lines()
+        .rev()
+        .find(|l| !l.trim().is_empty())
+        .unwrap_or("no output")
+        .trim()
+        .to_string()
 }

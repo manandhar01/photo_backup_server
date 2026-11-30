@@ -3,9 +3,11 @@ use sha2::{Digest, Sha256};
 use std::{
     fs::File,
     io::{BufReader, Read},
+    path::{Path, PathBuf},
 };
 
 use crate::errors::app_error::AppError;
+use crate::user::{models::UserModel, services::UserService};
 
 pub struct FileService {}
 
@@ -67,6 +69,22 @@ impl FileService {
         let prefix = Self::generate_random_prefix(8);
 
         format!("{prefix}{sanitized}")
+    }
+
+    /// `{upload_dir}/{user_uuid}/thumbnails/{stem}.webp` for a stored media filename.
+    pub fn thumbnail_path(
+        upload_dir: &Path,
+        user: &UserModel,
+        filename: &str,
+    ) -> Result<PathBuf, AppError> {
+        let stem = Path::new(filename)
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .ok_or_else(|| AppError::InternalServerError("Invalid filename".into()))?;
+
+        Ok(UserService::user_dir(upload_dir, user)
+            .join("thumbnails")
+            .join(format!("{stem}.webp")))
     }
 
     /// Opaque, filesystem-safe key for an in-progress upload. The client-supplied

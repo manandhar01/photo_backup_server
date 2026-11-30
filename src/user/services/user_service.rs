@@ -1,7 +1,6 @@
 use chrono::Utc;
 use sqlx::PgPool;
-use std::fs::create_dir_all;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use uuid::Uuid;
 
 use crate::auth::services::AuthService;
@@ -80,16 +79,21 @@ impl UserService {
         .await
     }
 
-    pub async fn create_user_directory(user: &UserModel) -> Result<(), AppError> {
-        let user_dir = format!("./uploads/{}", user.uuid);
-        let path = Path::new(&user_dir);
+    pub fn user_dir(upload_dir: &Path, user: &UserModel) -> PathBuf {
+        upload_dir.join(user.uuid.to_string())
+    }
 
-        if !path.exists() {
-            create_dir_all(&user_dir).map_err(|_| {
-                AppError::InternalServerError("Failed to create user directory".to_string())
-            })?;
-        }
+    pub async fn create_user_directory(
+        upload_dir: &Path,
+        user: &UserModel,
+    ) -> Result<PathBuf, AppError> {
+        let user_dir = Self::user_dir(upload_dir, user);
 
-        Ok(())
+        tokio::fs::create_dir_all(&user_dir).await.map_err(|e| {
+            tracing::error!("Failed to create user directory: {e}");
+            AppError::InternalServerError("Failed to create user directory".to_string())
+        })?;
+
+        Ok(user_dir)
     }
 }

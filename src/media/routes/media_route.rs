@@ -1,4 +1,5 @@
 use axum::{
+    extract::DefaultBodyLimit,
     middleware,
     routing::{get, post},
     Router,
@@ -7,13 +8,18 @@ use std::sync::Arc;
 
 use crate::app::AppState;
 use crate::auth::middlewares::auth_middleware;
+use crate::config::get_max_chunk_bytes;
 use crate::media::handlers::{
     download_chunk, get_media_detail, get_media_list, get_thumbnail, stream_media, upload_chunk,
 };
 
 pub fn media_routes(app_state: Arc<AppState>) -> Router {
     Router::new()
-        .route("/media", post(upload_chunk))
+        .route(
+            "/media",
+            // Chunk size limit plus headroom for the other multipart fields.
+            post(upload_chunk).layer(DefaultBodyLimit::max(get_max_chunk_bytes() + 64 * 1024)),
+        )
         .route("/media/list", post(get_media_list))
         .route("/media/{id}/download", post(download_chunk))
         .route("/media/{id}/thumbnail", get(get_thumbnail))

@@ -8,6 +8,7 @@ use std::sync::Arc;
 use tokio::fs;
 
 use crate::app::AppState;
+use crate::config::UPLOAD_DIR;
 use crate::errors::app_error::AppError;
 use crate::media::{
     dtos::{
@@ -17,8 +18,8 @@ use crate::media::{
     enums::media_type_enum::MediaTypeEnum,
     models::{MediaMetadataModel, MediaModel},
     services::{
-        DownloadService, MediaMetadataService, MediaService, PhotoService, UploadService,
-        VideoService,
+        DownloadService, FileService, MediaMetadataService, MediaService, PhotoService,
+        UploadService, VideoService,
     },
 };
 use crate::user::models::UserModel;
@@ -51,7 +52,7 @@ pub async fn upload_chunk(
     Extension(user): Extension<UserModel>,
     multipart: Multipart,
 ) -> Result<Json<UploadResponseDto>, AppError> {
-    UploadService::upload_chunk(&state.db, &user, multipart).await
+    UploadService::upload_chunk(&state, &user, multipart).await
 }
 
 pub async fn download_chunk(
@@ -91,38 +92,32 @@ pub async fn get_thumbnail(
         return Err(AppError::NotFound("Thumbnail not found".into()));
     }
 
-    let stem = std::path::Path::new(&media.filename)
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .ok_or_else(AppError::internal)?;
-
-    let mut thumbnail_path = format!("./uploads/{}/thumbnails/{}.webp", user.uuid, stem);
+    let thumbnail_path =
+        FileService::thumbnail_path(std::path::Path::new(UPLOAD_DIR), &user, &media.filename)?;
 
     if !fs::try_exists(&thumbnail_path).await? {
-        thumbnail_path = match media.media_type {
+        match media.media_type {
             MediaTypeEnum::Photo => {
                 PhotoService::generate_photo_thumbnail(
                     &media.filepath,
-                    &media.filename,
+                    thumbnail_path.clone(),
                     THUMBNAIL_WIDTH,
-                    &user,
                 )
-                .await
+                .await?;
             }
-            _ => {
+            MediaTypeEnum::Video => {
                 VideoService::generate_video_thumbnail(
                     &media.filepath,
-                    &media.filename,
+                    thumbnail_path.clone(),
                     THUMBNAIL_WIDTH,
-                    &user,
                 )
-                .await
+                .await?;
             }
+            MediaTypeEnum::Unknown => unreachable!(),
         }
-        .map_err(|_| AppError::internal())?;
     }
 
-    DownloadService::download_thumbnail(std::path::Path::new(&thumbnail_path)).await
+    DownloadService::download_thumbnail(&thumbnail_path).await
 }
 
 pub async fn stream_media(

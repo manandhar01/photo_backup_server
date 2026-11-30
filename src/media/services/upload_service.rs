@@ -1,9 +1,13 @@
-use axum::{extract::Multipart, Json};
-use std::{
-    fs::{self, File, OpenOptions},
-    io::Write,
+use axum::{
+    extract::{multipart::MultipartError, Multipart},
+    http::StatusCode,
+    Json,
 };
+use std::path::{Path, PathBuf};
+use tokio::{fs, io::AsyncWriteExt};
 
+use crate::app::AppState;
+use crate::config::UPLOAD_DIR;
 use crate::errors::app_error::AppError;
 use crate::media::{
     dtos::UploadResponseDto,
@@ -13,181 +17,295 @@ use crate::media::{
 };
 use crate::user::{models::UserModel, services::UserService};
 
+/// Upper bound on chunks per file; with the default 16 MiB chunk limit this is ~1.6 TB.
+pub const MAX_TOTAL_CHUNKS: usize = 100_000;
+const THUMBNAIL_WIDTH: u32 = 400;
+
 pub struct UploadService {}
+
+/// Keeps the body-limit rejection as 413 instead of folding it into a generic 400.
+fn multipart_error(error: MultipartError, message: &str) -> AppError {
+    if error.status() == StatusCode::PAYLOAD_TOO_LARGE {
+        AppError::PayloadTooLarge("Chunk exceeds the maximum upload size".into())
+    } else {
+        AppError::BadRequest(message.to_string())
+    }
+}
+
+struct ChunkUpload {
+    original_file_name: String,
+    chunk_number: usize,
+    total_chunks: usize,
+    chunk_data: Vec<u8>,
+}
 
 impl UploadService {
     pub async fn upload_chunk(
-        db: &sqlx::PgPool,
+        state: &AppState,
         user: &UserModel,
-        mut multipart: Multipart,
+        multipart: Multipart,
     ) -> Result<Json<UploadResponseDto>, AppError> {
-        let mut file_name = String::new();
-        let mut chunk_number = 0;
-        let mut total_chunks = 0;
-        let mut chunk_data = Vec::new();
-        let mut original_file_name = String::new();
+        let upload = Self::parse_multipart(multipart).await?;
 
-        while let Some(field) = match multipart.next_field().await {
-            Ok(f) => f,
-            Err(_) => {
-                return Err(AppError::BadRequest("Something went wrong".into()));
-            }
-        } {
-            let field_name = field.name().unwrap_or_default().to_string();
+        let user_dir =
+            UserService::create_user_directory(std::path::Path::new(UPLOAD_DIR), user).await?;
+        let session_key =
+            FileService::upload_session_key(&upload.original_file_name, upload.total_chunks);
+        let temp_dir = user_dir.join("temp").join(&session_key);
 
-            match field_name.as_str() {
-                "fileName" => {
-                    original_file_name = field.text().await.unwrap_or_default();
+        fs::create_dir_all(&temp_dir).await?;
+
+        // Write to a .part file and rename, so a half-written chunk is never counted.
+        let chunk_path = temp_dir.join(format!("chunk_{}", upload.chunk_number));
+        let part_path = temp_dir.join(format!("chunk_{}.part", upload.chunk_number));
+        fs::write(&part_path, &upload.chunk_data).await?;
+        fs::rename(&part_path, &chunk_path).await?;
+
+        let mut file_id = None;
+
+        if Self::is_upload_complete(&temp_dir, upload.total_chunks).await? {
+            // Claim the assembly atomically: only one concurrent request wins the rename.
+            let assembling_dir = user_dir
+                .join("temp")
+                .join(format!("{session_key}.assembling"));
+
+            if fs::rename(&temp_dir, &assembling_dir).await.is_ok() {
+                let file_name = FileService::sanitize_filename(&upload.original_file_name);
+                let final_path = user_dir.join(&file_name);
+
+                let result = Self::finalize_upload(
+                    state,
+                    user,
+                    &assembling_dir,
+                    &final_path,
+                    &file_name,
+                    &upload,
+                )
+                .await;
+
+                let _ = fs::remove_dir_all(&assembling_dir).await;
+
+                if let Err(e) = result {
+                    let _ = fs::remove_file(&final_path).await;
+                    return Err(e);
                 }
-                "chunkNumber" => {
-                    chunk_number = field.text().await.unwrap_or_default().parse().unwrap_or(0);
-                }
-                "totalChunks" => {
-                    total_chunks = field.text().await.unwrap_or_default().parse().unwrap_or(0);
-                }
-                "chunk" => {
-                    chunk_data = field
-                        .bytes()
-                        .await
-                        .unwrap_or_else(|_| Vec::new().into())
-                        .to_vec();
-                }
-                _ => {}
-            }
-        }
 
-        if original_file_name.is_empty() || chunk_data.is_empty() {
-            return Err(AppError::BadRequest(
-                "Missing file name or chunk data".into(),
-            ));
-        }
-
-        // The client-supplied name never becomes part of a path.
-        let session_key = FileService::upload_session_key(&original_file_name, total_chunks);
-        let temp_dir = format!("./uploads/{}/temp/{}", user.uuid, session_key);
-
-        fs::create_dir_all(&temp_dir)
-            .map_err(|_| AppError::InternalServerError("Failed to create temp dir".into()))?;
-
-        let chunk_path = format!("{temp_dir}/chunk_{chunk_number}");
-        let mut file = File::create(&chunk_path)
-            .map_err(|_| AppError::InternalServerError("Failed to create chunk file".into()))?;
-        file.write_all(&chunk_data)
-            .map_err(|_| AppError::InternalServerError("Failed to write chunk".into()))?;
-
-        if Self::is_upload_complete(&temp_dir, total_chunks) {
-            file_name = FileService::sanitize_filename(&original_file_name);
-
-            let final_path =
-                Self::assemble_file(user, &file_name, &original_file_name, total_chunks).await?;
-
-            let mime_type = infer::get_from_path(&final_path)
-                .map_err(|_| AppError::InternalServerError("Something went wrong".to_string()))?
-                .map(|t| t.mime_type().to_string())
-                .unwrap_or_else(|| "application/octet-stream".to_string());
-
-            let media_type = MediaTypeEnum::from_mime(&mime_type) as i32;
-
-            let media = MediaService::create_media(db, user, &file_name, &final_path, media_type)
-                .await
-                .map_err(|e| AppError::InternalServerError(format!("DB error: {e}")))?;
-
-            let metadata = Self::extract_metadata(&final_path, &original_file_name).await?;
-            let _media_metadata =
-                MediaMetadataService::create_metadata(db, &media, &metadata).await;
-
-            if mime_type.starts_with("image/") {
-                let _thumbnail =
-                    PhotoService::generate_photo_thumbnail(&final_path, &file_name, 400, user)
-                        .await;
-            } else if mime_type.starts_with("video/") {
-                let _thumbnail =
-                    VideoService::generate_video_thumbnail(&final_path, &file_name, 400, user)
-                        .await;
+                file_id = Some(file_name);
             }
         }
 
         Ok(Json(UploadResponseDto {
             success: true,
             message: "Chunk uploaded".into(),
-            chunk_received: chunk_number,
-            file_id: Some(file_name),
+            chunk_received: upload.chunk_number,
+            file_id,
         }))
     }
 
-    fn is_upload_complete(temp_dir: &str, total_chunks: usize) -> bool {
-        match fs::read_dir(temp_dir) {
-            Ok(entries) => entries.count() == total_chunks,
-            Err(_) => false,
+    async fn parse_multipart(mut multipart: Multipart) -> Result<ChunkUpload, AppError> {
+        let mut original_file_name = String::new();
+        let mut chunk_number: Option<usize> = None;
+        let mut total_chunks: Option<usize> = None;
+        let mut chunk_data = Vec::new();
+
+        let bad_request = |msg: &str| AppError::BadRequest(msg.to_string());
+
+        while let Some(field) = multipart
+            .next_field()
+            .await
+            .map_err(|e| multipart_error(e, "Invalid multipart body"))?
+        {
+            match field.name().unwrap_or_default() {
+                "fileName" => {
+                    original_file_name = field
+                        .text()
+                        .await
+                        .map_err(|e| multipart_error(e, "Invalid fileName"))?;
+                }
+                "chunkNumber" => {
+                    let text = field.text().await.unwrap_or_default();
+                    chunk_number = Some(
+                        text.trim()
+                            .parse()
+                            .map_err(|_| bad_request("Invalid chunkNumber"))?,
+                    );
+                }
+                "totalChunks" => {
+                    let text = field.text().await.unwrap_or_default();
+                    total_chunks = Some(
+                        text.trim()
+                            .parse()
+                            .map_err(|_| bad_request("Invalid totalChunks"))?,
+                    );
+                }
+                "chunk" => {
+                    chunk_data = field
+                        .bytes()
+                        .await
+                        .map_err(|e| multipart_error(e, "Invalid chunk data"))?
+                        .to_vec();
+                }
+                _ => {}
+            }
         }
+
+        if original_file_name.trim().is_empty() || chunk_data.is_empty() {
+            return Err(bad_request("Missing file name or chunk data"));
+        }
+
+        let total_chunks = total_chunks.ok_or_else(|| bad_request("Missing totalChunks"))?;
+        let chunk_number = chunk_number.ok_or_else(|| bad_request("Missing chunkNumber"))?;
+
+        if total_chunks == 0 || total_chunks > MAX_TOTAL_CHUNKS {
+            return Err(bad_request("totalChunks out of range"));
+        }
+
+        if chunk_number >= total_chunks {
+            return Err(bad_request("chunkNumber must be less than totalChunks"));
+        }
+
+        Ok(ChunkUpload {
+            original_file_name,
+            chunk_number,
+            total_chunks,
+            chunk_data,
+        })
+    }
+
+    /// Only valid `chunk_{0..total}` files are ever written to the temp dir, so
+    /// counting them is enough to know every chunk has arrived.
+    async fn is_upload_complete(temp_dir: &Path, total_chunks: usize) -> Result<bool, AppError> {
+        let mut entries = fs::read_dir(temp_dir).await?;
+        let mut count = 0;
+
+        while let Some(entry) = entries.next_entry().await? {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+
+            if name.starts_with("chunk_") && !name.ends_with(".part") {
+                count += 1;
+            }
+        }
+
+        Ok(count == total_chunks)
+    }
+
+    async fn finalize_upload(
+        state: &AppState,
+        user: &UserModel,
+        chunks_dir: &Path,
+        final_path: &Path,
+        file_name: &str,
+        upload: &ChunkUpload,
+    ) -> Result<(), AppError> {
+        Self::assemble_file(chunks_dir, final_path, upload.total_chunks).await?;
+
+        let final_path_str = final_path.to_string_lossy().to_string();
+        let metadata =
+            Self::extract_metadata(final_path.to_path_buf(), upload.original_file_name.clone())
+                .await?;
+
+        let mime_type = metadata
+            .mime_type
+            .clone()
+            .unwrap_or_else(|| "application/octet-stream".into());
+        let media_type = MediaTypeEnum::from_mime(&mime_type);
+
+        let media = MediaService::create_media(
+            &state.db,
+            user,
+            file_name,
+            &final_path_str,
+            media_type.clone() as i32,
+        )
+        .await?;
+
+        if let Err(e) = MediaMetadataService::create_metadata(&state.db, &media, &metadata).await {
+            tracing::error!("Failed to save metadata for media {}: {e}", media.id);
+        }
+
+        let thumbnail_path =
+            FileService::thumbnail_path(std::path::Path::new(UPLOAD_DIR), user, file_name)?;
+        let thumbnail = match media_type {
+            MediaTypeEnum::Photo => Some(
+                PhotoService::generate_photo_thumbnail(
+                    &final_path_str,
+                    thumbnail_path,
+                    THUMBNAIL_WIDTH,
+                )
+                .await,
+            ),
+            MediaTypeEnum::Video => Some(
+                VideoService::generate_video_thumbnail(
+                    &final_path_str,
+                    thumbnail_path,
+                    THUMBNAIL_WIDTH,
+                )
+                .await,
+            ),
+            MediaTypeEnum::Unknown => None,
+        };
+
+        if let Some(Err(e)) = thumbnail {
+            // Thumbnails are regenerated on demand, so this is not fatal.
+            tracing::warn!("Thumbnail generation failed for media {}: {e:?}", media.id);
+        }
+
+        Ok(())
     }
 
     async fn assemble_file(
-        user: &UserModel,
-        file_name: &str,
-        original_file_name: &str,
+        chunks_dir: &Path,
+        output_path: &Path,
         total_chunks: usize,
-    ) -> Result<String, AppError> {
-        UserService::create_user_directory(user).await?;
-
-        let output_path = format!("./uploads/{}/{}", user.uuid, file_name);
-
-        let mut output_file = OpenOptions::new()
-            .create(true)
-            .truncate(true)
-            .write(true)
-            .open(&output_path)
-            .map_err(|_| (AppError::InternalServerError("Something went wrong".into())))?;
-
-        let session_key = FileService::upload_session_key(original_file_name, total_chunks);
-        let temp_dir = format!("./uploads/{}/temp/{}", user.uuid, session_key);
+    ) -> Result<(), AppError> {
+        let mut output_file = fs::File::create(output_path).await?;
 
         for chunk_number in 0..total_chunks {
-            let chunk_path = format!("{temp_dir}/chunk_{chunk_number}");
-
-            let chunk_data = fs::read(&chunk_path)
-                .map_err(|_| (AppError::InternalServerError("Something went wrong".into())))?;
-            output_file
-                .write_all(&chunk_data)
-                .map_err(|_| (AppError::InternalServerError("Something went wrong".into())))?;
+            let mut chunk =
+                fs::File::open(chunks_dir.join(format!("chunk_{chunk_number}"))).await?;
+            tokio::io::copy(&mut chunk, &mut output_file).await?;
         }
 
-        fs::remove_dir_all(temp_dir)
-            .map_err(|_| (AppError::InternalServerError("Something went wrong".into())))?;
+        output_file.flush().await?;
 
-        Ok(output_path)
+        Ok(())
     }
 
+    /// MIME sniffing, EXIF/ffprobe and hashing are all blocking, so run them off the runtime.
     async fn extract_metadata(
-        filepath: &str,
-        original_filename: &str,
+        filepath: PathBuf,
+        original_filename: String,
     ) -> Result<MediaMetadataModel, AppError> {
-        let mime_type = infer::get_from_path(filepath)
-            .map_err(|_| AppError::InternalServerError("Something went wrong".to_string()))?
-            .map(|t| t.mime_type().to_string())
-            .unwrap_or_else(|| "application/octet-stream".to_string());
+        tokio::task::spawn_blocking(move || -> Result<MediaMetadataModel, AppError> {
+            let path = filepath.to_string_lossy().to_string();
 
-        let size = std::fs::metadata(filepath)
-            .map_err(|_| AppError::InternalServerError("Something went wrong".to_string()))?
-            .len() as i64;
+            let mime_type = infer::get_from_path(&filepath)?
+                .map(|t| t.mime_type().to_string())
+                .unwrap_or_else(|| "application/octet-stream".to_string());
 
-        let mut metadata = MediaMetadataModel {
-            mime_type: Some(mime_type.to_string()),
-            size: Some(size),
-            original_filename: Some(original_filename.to_string()),
-            ..Default::default()
-        };
+            let size = std::fs::metadata(&filepath)?.len() as i64;
 
-        if mime_type.starts_with("image/") {
-            PhotoService::extract_photo_metadata(filepath, &mut metadata);
-        } else if mime_type.starts_with("video/") {
-            VideoService::extract_video_metadata(filepath, &mut metadata);
-        }
+            let mut metadata = MediaMetadataModel {
+                mime_type: Some(mime_type.clone()),
+                size: Some(size),
+                original_filename: Some(original_filename),
+                ..Default::default()
+            };
 
-        if let Ok(hash) = FileService::generate_file_hash(filepath) {
-            metadata.hash = Some(hash);
-        }
+            if mime_type.starts_with("image/") {
+                PhotoService::extract_photo_metadata(&path, &mut metadata);
+            } else if mime_type.starts_with("video/") {
+                VideoService::extract_video_metadata(&path, &mut metadata);
+            }
 
-        Ok(metadata)
+            if let Ok(hash) = FileService::generate_file_hash(&path) {
+                metadata.hash = Some(hash);
+            }
+
+            Ok(metadata)
+        })
+        .await
+        .map_err(|_| AppError::internal())?
     }
 }
