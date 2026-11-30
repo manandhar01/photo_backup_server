@@ -36,6 +36,7 @@ PostgreSQL · jsonwebtoken · ffmpeg
 | `GET` | `/user/self` | Current user |
 | `POST` | `/media` | Upload a chunk (multipart: `fileName`, `chunkNumber`, `totalChunks`, `chunk`, optional `uploadId`) |
 | `POST` | `/media/list` | List media with pagination |
+| `POST` | `/media/check-hashes` | Which files are already backed up: `{"hashes": [sha256…]}` (≤ 500, lowercase hex) returns `{"existing": [{"hash", "media_id"}]}` |
 | `GET` | `/media/{id}` | Media details and metadata |
 | `DELETE` | `/media/{id}` | Delete media and its stored file and thumbnail (`204`) |
 | `POST` | `/media/{id}/download` | Download a chunk (`chunk_size` up to 8 MiB, `offset`) |

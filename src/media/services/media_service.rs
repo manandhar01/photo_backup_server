@@ -3,7 +3,10 @@ use chrono::Utc;
 use crate::auth::services::AuthService;
 use crate::errors::app_error::AppError;
 use crate::media::{
-    dtos::{MediaListPayloadDto, MediaListResponseDto, MediaListRow, PaginationMetadataDto},
+    dtos::{
+        ExistingHashDto, MediaListPayloadDto, MediaListResponseDto, MediaListRow,
+        PaginationMetadataDto,
+    },
     models::MediaModel,
 };
 use crate::user::models::UserModel;
@@ -127,6 +130,35 @@ impl MediaService {
         )
         .fetch_optional(pool)
         .await
+    }
+
+    /// Which of `hashes` the user already has (live media only), with the oldest
+    /// matching media id for each.
+    pub async fn find_existing_hashes(
+        pool: &sqlx::PgPool,
+        user_id: i32,
+        hashes: &[String],
+    ) -> Result<Vec<ExistingHashDto>, sqlx::Error> {
+        let rows = sqlx::query!(
+            r#"select distinct on (mm.hash) mm.hash as "hash!", m.id
+               from media m
+               join media_metadata mm on mm.media_id = m.id
+               where m.user_id = $1 and m.deleted_at is null and mm.deleted_at is null
+                 and mm.hash = any($2)
+               order by mm.hash, m.id"#,
+            user_id,
+            hashes
+        )
+        .fetch_all(pool)
+        .await?;
+
+        Ok(rows
+            .into_iter()
+            .map(|r| ExistingHashDto {
+                hash: r.hash,
+                media_id: r.id,
+            })
+            .collect())
     }
 
     /// Marks the media deleted; returns false if it was not found or already deleted.
