@@ -10,4 +10,6 @@ pub struct UploadResponseDto {
     pub media_id: Option<i32>,
     /// True when the file was already in the user's library and was not stored again.
     pub duplicate: bool,
+    /// True when the matching media was in the trash and has been restored.
+    pub restored: bool,
 }

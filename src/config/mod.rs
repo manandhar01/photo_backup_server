@@ -50,6 +50,17 @@ pub fn get_upload_temp_ttl() -> std::time::Duration {
     std::time::Duration::from_secs(hours * 60 * 60)
 }
 
+/// How long trashed media is kept before it is deleted for good.
+pub fn get_trash_retention_days() -> u32 {
+    let default_days = 30;
+
+    env::var("TRASH_RETENTION_DAYS")
+        .ok()
+        .and_then(|v| v.parse::<u32>().ok())
+        .filter(|d| (1..=3650).contains(d))
+        .unwrap_or(default_days)
+}
+
 pub fn get_max_chunk_bytes() -> usize {
     let default_value = 16 * 1024 * 1024;
 

@@ -43,13 +43,10 @@ impl MediaService {
         Ok(media)
     }
 
-    pub async fn media_list(
-        pool: &sqlx::PgPool,
-        user_id: i32,
-        payload: MediaListPayloadDto,
-    ) -> Result<MediaListResponseDto, AppError> {
-        let limit = payload.limit.unwrap_or(DEFAULT_PAGE_SIZE);
-        let offset = payload.offset.unwrap_or(0);
+    /// Applies defaults and bounds to a page request: returns `(limit, offset)`.
+    pub fn validate_page(limit: Option<i64>, offset: Option<i64>) -> Result<(i64, i64), AppError> {
+        let limit = limit.unwrap_or(DEFAULT_PAGE_SIZE);
+        let offset = offset.unwrap_or(0);
 
         if !(1..=MAX_PAGE_SIZE).contains(&limit) {
             return Err(AppError::BadRequest(format!(
@@ -61,6 +58,17 @@ impl MediaService {
             return Err(AppError::BadRequest("offset must not be negative".into()));
         }
 
+        Ok((limit, offset))
+    }
+
+    /// The user's library: live media only, not the trash.
+    pub async fn media_list(
+        pool: &sqlx::PgPool,
+        user_id: i32,
+        payload: MediaListPayloadDto,
+    ) -> Result<MediaListResponseDto, AppError> {
+        let (limit, offset) = Self::validate_page(payload.limit, payload.offset)?;
+
         let media = sqlx::query_as!(
             MediaListRow,
             // taken_at is stored without a time zone (EXIF has none), so it is read as UTC
@@ -68,7 +76,7 @@ impl MediaService {
             r#"select a.*, to_jsonb(b) as media_metadata
                from media a
                left join media_metadata b on a.id = b.media_id and b.deleted_at is null
-               where a.deleted_at is null and a.user_id = $1
+               where a.deleted_at is null and a.trashed_at is null and a.user_id = $1
                order by
                    case when $4 = 'uploaded' then a.created_at
                         else coalesce(b.taken_at at time zone 'UTC', a.created_at) end desc nulls last,
@@ -83,7 +91,7 @@ impl MediaService {
         .await?;
 
         let total = sqlx::query_scalar!(
-            r#"select count(*) from media where deleted_at is null and user_id = $1"#,
+            r#"select count(*) from media where deleted_at is null and trashed_at is null and user_id = $1"#,
             user_id
         )
         .fetch_one(pool)
@@ -100,6 +108,8 @@ impl MediaService {
         })
     }
 
+    /// The user's media, live or in the trash (so the trash can show thumbnails
+    /// and previews). Permanently deleted media is not found.
     pub async fn check_media_access(
         pool: &sqlx::PgPool,
         id: i32,
@@ -117,22 +127,30 @@ impl MediaService {
         Ok(media)
     }
 
-    /// The user's live media whose file has this SHA-256, if any.
+    /// The user's media whose file has this SHA-256, if any, as `(id, in_trash)`.
+    /// Live media is preferred over trashed media.
     pub async fn find_by_hash(
         pool: &sqlx::PgPool,
         user_id: i32,
         hash: &str,
-    ) -> Result<Option<i32>, sqlx::Error> {
-        sqlx::query_scalar!(
-            r#"select m.id from media m join media_metadata mm on mm.media_id = m.id where m.user_id = $1 and m.deleted_at is null and mm.deleted_at is null and mm.hash = $2 order by m.id limit 1"#,
+    ) -> Result<Option<(i32, bool)>, sqlx::Error> {
+        let row = sqlx::query!(
+            r#"select m.id, m.trashed_at is not null as "in_trash!"
+               from media m join media_metadata mm on mm.media_id = m.id
+               where m.user_id = $1 and m.deleted_at is null and mm.deleted_at is null and mm.hash = $2
+               order by m.trashed_at is not null, m.id
+               limit 1"#,
             user_id,
             hash
         )
         .fetch_optional(pool)
-        .await
+        .await?;
+
+        Ok(row.map(|r| (r.id, r.in_trash)))
     }
 
-    /// Which of `hashes` the user already has (live media only), with the oldest
+    /// Which of `hashes` the user already has (live media only: a trashed file
+    /// is restored if it is uploaded again), with the oldest
     /// matching media id for each.
     pub async fn find_existing_hashes(
         pool: &sqlx::PgPool,
@@ -143,8 +161,8 @@ impl MediaService {
             r#"select distinct on (mm.hash) mm.hash as "hash!", m.id
                from media m
                join media_metadata mm on mm.media_id = m.id
-               where m.user_id = $1 and m.deleted_at is null and mm.deleted_at is null
-                 and mm.hash = any($2)
+               where m.user_id = $1 and m.deleted_at is null and m.trashed_at is null
+                 and mm.deleted_at is null and mm.hash = any($2)
                order by mm.hash, m.id"#,
             user_id,
             hashes
@@ -159,25 +177,5 @@ impl MediaService {
                 media_id: r.id,
             })
             .collect())
-    }
-
-    /// Marks the media deleted; returns false if it was not found or already deleted.
-    pub async fn soft_delete(
-        pool: &sqlx::PgPool,
-        id: i32,
-        user_id: i32,
-    ) -> Result<bool, sqlx::Error> {
-        let actor_id = AuthService::id();
-
-        let result = sqlx::query!(
-            r#"update media set deleted_at = now(), updated_at = now(), updated_by = $3 where id = $1 and user_id = $2 and deleted_at is null"#,
-            id,
-            user_id,
-            actor_id
-        )
-        .execute(pool)
-        .await?;
-
-        Ok(result.rows_affected() == 1)
     }
 }

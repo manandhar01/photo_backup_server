@@ -12,7 +12,9 @@ use crate::media::{
     dtos::UploadResponseDto,
     enums::media_type_enum::MediaTypeEnum,
     models::MediaMetadataModel,
-    services::{FileService, MediaMetadataService, MediaService, PhotoService, VideoService},
+    services::{
+        FileService, MediaMetadataService, MediaService, PhotoService, TrashService, VideoService,
+    },
 };
 use crate::user::{models::UserModel, services::UserService};
 
@@ -30,8 +32,10 @@ enum UploadOutcome {
         media_id: i32,
     },
     /// The user already has a file with the same SHA-256; the new copy was discarded.
+    /// `restored`: that media was in the trash and has been taken out.
     Duplicate {
         media_id: i32,
+        restored: bool,
     },
 }
 
@@ -84,6 +88,7 @@ impl UploadService {
             file_id: None,
             media_id: None,
             duplicate: false,
+            restored: false,
         };
 
         if Self::is_upload_complete(&temp_dir, upload.total_chunks).await? {
@@ -114,11 +119,16 @@ impl UploadService {
                         response.file_id = Some(file_name);
                         response.media_id = Some(media_id);
                     }
-                    Ok(UploadOutcome::Duplicate { media_id }) => {
+                    Ok(UploadOutcome::Duplicate { media_id, restored }) => {
                         let _ = fs::remove_file(&final_path).await;
-                        response.message = "Already backed up".into();
+                        response.message = if restored {
+                            "Restored from trash".into()
+                        } else {
+                            "Already backed up".into()
+                        };
                         response.media_id = Some(media_id);
                         response.duplicate = true;
+                        response.restored = restored;
                     }
                     Err(e) => {
                         let _ = fs::remove_file(&final_path).await;
@@ -258,12 +268,27 @@ impl UploadService {
                 .await?;
 
         if let Some(hash) = metadata.hash.as_deref() {
-            if let Some(existing) = MediaService::find_by_hash(&state.db, user.id, hash).await? {
+            if let Some((existing, in_trash)) =
+                MediaService::find_by_hash(&state.db, user.id, hash).await?
+            {
                 tracing::info!(
-                    "Duplicate upload by user {} matches media {existing}",
-                    user.id
+                    "Duplicate upload by user {} matches media {existing}{}",
+                    user.id,
+                    if in_trash {
+                        " (restored from trash)"
+                    } else {
+                        ""
+                    }
                 );
-                return Ok(UploadOutcome::Duplicate { media_id: existing });
+
+                // Uploading a trashed file again means the user wants it back.
+                let restored =
+                    in_trash && TrashService::restore(&state.db, existing, user.id).await?;
+
+                return Ok(UploadOutcome::Duplicate {
+                    media_id: existing,
+                    restored,
+                });
             }
         }
 
