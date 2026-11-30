@@ -20,6 +20,8 @@ pub struct MediaModel {
     pub deleted_at: Option<DateTime<Utc>>,
     /// Set while the media is in the trash (still restorable).
     pub trashed_at: Option<DateTime<Utc>>,
+    /// Set while the media is a favourite.
+    pub favorited_at: Option<DateTime<Utc>>,
     pub created_by: Option<i32>,
     pub updated_by: Option<i32>,
 }

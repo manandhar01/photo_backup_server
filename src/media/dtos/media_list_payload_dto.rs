@@ -32,4 +32,7 @@ pub struct MediaListPayloadDto {
     pub offset: Option<i64>,
     #[serde(default)]
     pub sort: MediaSort,
+    /// Only favourites.
+    #[serde(default)]
+    pub favorites: bool,
 }
