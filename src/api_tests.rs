@@ -983,3 +983,99 @@ async fn duplicate_uploads_are_not_stored_twice(pool: PgPool) {
     assert_eq!(again["duplicate"], false);
     assert_ne!(again["media_id"].as_i64(), Some(original_id));
 }
+
+// ---------------------------------------------------------------- sorting
+
+fn png_variant(seed: u8) -> Vec<u8> {
+    let img = image::RgbImage::from_fn(32, 32, |x, y| image::Rgb([seed, x as u8 * 8, y as u8 * 8]));
+    let mut out = std::io::Cursor::new(Vec::new());
+    img.write_to(&mut out, image::ImageFormat::Png).unwrap();
+    out.into_inner()
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn list_sorts_by_date_taken_or_upload(pool: PgPool) {
+    let app = test_app(pool.clone());
+    let (alice, _) = app.user("alice").await;
+
+    let mut ids = Vec::new();
+    for (i, name) in ["a.png", "b.png", "c.png"].iter().enumerate() {
+        let res = app
+            .upload_chunk(&alice, name, 0, 1, &png_variant(i as u8 * 50))
+            .await
+            .json();
+        ids.push(res["media_id"].as_i64().unwrap() as i32);
+    }
+    let (a, b, c) = (ids[0], ids[1], ids[2]);
+
+    // a taken in 2020, b has no capture date (falls back to upload time), c in 2010.
+    for (id, taken) in [
+        (a, Some("2020-06-01 12:00:00")),
+        (b, None),
+        (c, Some("2010-01-01 08:00:00")),
+    ] {
+        sqlx::query("update media_metadata set taken_at = $2::timestamp where media_id = $1")
+            .bind(id)
+            .bind(taken)
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+
+    let order = |body: Value| -> Vec<i32> {
+        body["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|m| m["id"].as_i64().unwrap() as i32)
+            .collect()
+    };
+
+    let list = |sort: Option<&str>| {
+        let body = match sort {
+            Some(s) => json!({ "sort": s }),
+            None => json!({}),
+        };
+        let app = &app;
+        let alice = alice.clone();
+        async move {
+            let res = app
+                .request(Method::POST, "/media/list", Some(&alice), Some(body), &[])
+                .await;
+            assert_eq!(res.status, StatusCode::OK);
+            res.json()
+        }
+    };
+
+    assert_eq!(
+        order(list(None).await),
+        vec![b, a, c],
+        "default is date taken"
+    );
+    assert_eq!(order(list(Some("taken")).await), vec![b, a, c]);
+    assert_eq!(order(list(Some("uploaded")).await), vec![c, b, a]);
+
+    // Pagination follows the same order.
+    let page2 = app
+        .request(
+            Method::POST,
+            "/media/list",
+            Some(&alice),
+            Some(json!({"limit": 2, "offset": 2})),
+            &[],
+        )
+        .await
+        .json();
+    assert_eq!(order(page2), vec![c]);
+
+    let bad = app
+        .request(
+            Method::POST,
+            "/media/list",
+            Some(&alice),
+            Some(json!({"sort": "random"})),
+            &[],
+        )
+        .await;
+    assert!(bad.status.is_client_error(), "{}", bad.status);
+}

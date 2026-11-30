@@ -40,7 +40,9 @@ PostgreSQL · jsonwebtoken · ffmpeg
 | `GET` | `/media/{id}/stream` | Stream a video (supports `Range: bytes=a-b`, `a-`, `-n`) |
 
 All `/media` and `/user` routes need an access token. Media routes only return the caller's own
-media; anything else is `404`. `/media/list` takes `limit` (1–100, default 20) and `offset`.
+media; anything else is `404`. `/media/list` takes `limit` (1–100, default 20), `offset` and `sort`:
+`"taken"` (default, newest capture date first, using upload time when a file has no date) or
+`"uploaded"` (newest uploads first).
 
 When the last chunk of an upload arrives, the response includes `media_id`. If the user already
 has a file with the same SHA-256, the new copy is discarded and the response has

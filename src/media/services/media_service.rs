@@ -60,10 +60,21 @@ impl MediaService {
 
         let media = sqlx::query_as!(
             MediaListRow,
-            r#"select a.*, to_jsonb(b) as media_metadata from media a left join media_metadata b on a.id = b.media_id where a.deleted_at is null and a.user_id = $1 order by a.id desc limit $2 offset $3"#,
+            // taken_at is stored without a time zone (EXIF has none), so it is read as UTC
+            // to give a stable order regardless of the session's time zone.
+            r#"select a.*, to_jsonb(b) as media_metadata
+               from media a
+               left join media_metadata b on a.id = b.media_id and b.deleted_at is null
+               where a.deleted_at is null and a.user_id = $1
+               order by
+                   case when $4 = 'uploaded' then a.created_at
+                        else coalesce(b.taken_at at time zone 'UTC', a.created_at) end desc nulls last,
+                   a.id desc
+               limit $2 offset $3"#,
             user_id,
             limit,
-            offset
+            offset,
+            payload.sort.as_str()
         )
         .fetch_all(pool)
         .await?;
