@@ -2463,6 +2463,17 @@ fn database_url_for(database: &str) -> String {
     format!("{server}/{database}{query}")
 }
 
+/// A pg_dump newer than the server writes settings (e.g. PostgreSQL 17's
+/// `transaction_timeout`) that an older server rejects; pg_restore reports
+/// them and carries on. Everything else in the dump still loads.
+fn only_newer_dump_settings_failed(stderr: &str) -> bool {
+    let errors: Vec<&str> = stderr.lines().filter(|l| l.contains("error:")).collect();
+    !errors.is_empty()
+        && errors
+            .iter()
+            .all(|l| l.contains("unrecognized configuration parameter"))
+}
+
 async fn current_database(pool: &PgPool) -> String {
     sqlx::query_scalar("select current_database()")
         .fetch_one(pool)
@@ -2601,10 +2612,10 @@ async fn backup_copies_database_and_files_and_can_be_restored(pool: PgPool) {
         .arg(&dumps[0])
         .output()
         .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
+        out.status.success() || only_newer_dump_settings_failed(&stderr),
+        "{stderr}"
     );
     let copy = PgPool::connect(&database_url_for(&restored)).await.unwrap();
     let rows: Vec<(i32, String)> =

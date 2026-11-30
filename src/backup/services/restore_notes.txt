@@ -23,6 +23,11 @@ To restore onto a new or repaired server:
 
    To overwrite an existing database instead, add --clean --if-exists.
 
+   If the new server runs an older PostgreSQL than the one backed up,
+   pg_restore may report errors like 'unrecognized configuration
+   parameter "transaction_timeout"' and exit with an error. Those
+   settings are optional: the data is restored. Any other error is real.
+
 3. Copy the files back to the server's UPLOAD_DIR (the same path it used
    before: the database records each file's path):
 

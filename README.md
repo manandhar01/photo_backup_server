@@ -137,7 +137,10 @@ rsync -a BACKUP_DIR/files/ UPLOAD_DIR/   # the same UPLOAD_DIR as before
 ```
 
 Then start the server and run **Check now** on the Storage page to confirm every file is back
-and matches its checksum.
+and matches its checksum. When restoring onto an older PostgreSQL than the one backed up,
+`pg_restore` may report `unrecognized configuration parameter` errors (for example
+`transaction_timeout`) and exit with an error. Those are optional settings that newer `pg_dump`s
+write, and the data is still restored. Any other error is real.
 
 ## Running locally
 
