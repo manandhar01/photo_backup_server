@@ -23,8 +23,8 @@ pub struct MediaDetailResponseDto {
     pub metadata: Option<MediaMetadataModel>,
 }
 
-impl From<(MediaModel, MediaMetadataModel)> for MediaDetailResponseDto {
-    fn from((media, metadata): (MediaModel, MediaMetadataModel)) -> Self {
+impl From<(MediaModel, Option<MediaMetadataModel>)> for MediaDetailResponseDto {
+    fn from((media, metadata): (MediaModel, Option<MediaMetadataModel>)) -> Self {
         Self {
             id: media.id,
             uuid: media.uuid,
@@ -37,7 +37,7 @@ impl From<(MediaModel, MediaMetadataModel)> for MediaDetailResponseDto {
             deleted_at: media.deleted_at,
             created_by: media.created_by,
             updated_by: media.updated_by,
-            metadata: Some(metadata),
+            metadata,
         }
     }
 }

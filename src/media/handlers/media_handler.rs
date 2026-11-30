@@ -15,12 +15,36 @@ use crate::media::{
         UploadResponseDto,
     },
     enums::media_type_enum::MediaTypeEnum,
+    models::{MediaMetadataModel, MediaModel},
     services::{
         DownloadService, MediaMetadataService, MediaService, PhotoService, UploadService,
         VideoService,
     },
 };
 use crate::user::models::UserModel;
+
+const THUMBNAIL_WIDTH: u32 = 400;
+
+/// Loads media owned by `user`; anything else (missing, deleted, someone else's) is 404.
+async fn owned_media(state: &AppState, id: i32, user: &UserModel) -> Result<MediaModel, AppError> {
+    MediaService::check_media_access(&state.db, id, user.id)
+        .await
+        .map_err(|e| match e {
+            sqlx::Error::RowNotFound => AppError::NotFound("Media not found".into()),
+            other => other.into(),
+        })
+}
+
+async fn optional_metadata(
+    state: &AppState,
+    media_id: i32,
+) -> Result<Option<MediaMetadataModel>, AppError> {
+    match MediaMetadataService::get_metadata_for_media(&state.db, media_id).await {
+        Ok(metadata) => Ok(Some(metadata)),
+        Err(sqlx::Error::RowNotFound) => Ok(None),
+        Err(e) => Err(e.into()),
+    }
+}
 
 pub async fn upload_chunk(
     State(state): State<Arc<AppState>>,
@@ -36,26 +60,24 @@ pub async fn download_chunk(
     Path(id): Path<i32>,
     Json(payload): Json<MediaDownloadPayloadDto>,
 ) -> Result<Response, AppError> {
-    let media = MediaService::check_media_access(&state.db, id, user.id)
-        .await
-        .map_err(|_| AppError::InternalServerError("Something went wrong".into()))?;
+    let media = owned_media(&state, id, &user).await?;
 
-    let (body, bytes_read) = DownloadService::download_chunk(&media.filepath, &payload).await?;
+    let (body, bytes_read, file_size) =
+        DownloadService::download_chunk(&media.filepath, &payload).await?;
 
-    let response = Response::builder()
+    Response::builder()
         .header("Content-Type", "application/octet-stream")
         .header(
             "Content-Range",
             format!(
-                "bytes {}-{}/?",
+                "bytes {}-{}/{}",
                 payload.offset,
-                payload.offset + bytes_read as u64 - 1
+                payload.offset + bytes_read as u64 - 1,
+                file_size
             ),
         )
         .body(body)
-        .map_err(|_| AppError::InternalServerError("Something went wrong".into()))?;
-
-    Ok(response)
+        .map_err(|_| AppError::internal())
 }
 
 pub async fn get_thumbnail(
@@ -63,48 +85,44 @@ pub async fn get_thumbnail(
     Extension(user): Extension<UserModel>,
     Path(id): Path<i32>,
 ) -> Result<Response, AppError> {
-    let media = MediaService::check_media_access(&state.db, id, user.id)
-        .await
-        .map_err(|_| AppError::InternalServerError("Something went wrong".into()))?;
+    let media = owned_media(&state, id, &user).await?;
 
-    if media.media_type != MediaTypeEnum::Photo && media.media_type != MediaTypeEnum::Video {
+    if media.media_type == MediaTypeEnum::Unknown {
         return Err(AppError::NotFound("Thumbnail not found".into()));
     }
 
     let stem = std::path::Path::new(&media.filename)
-        .file_stem() // gets the filename without extension
+        .file_stem()
         .and_then(|s| s.to_str())
-        .ok_or("Invalid filename")
-        .map_err(|_| AppError::InternalServerError("Something went wrong".into()))?;
+        .ok_or_else(AppError::internal)?;
 
     let mut thumbnail_path = format!("./uploads/{}/thumbnails/{}.webp", user.uuid, stem);
 
-    if !fs::try_exists(thumbnail_path.clone())
-        .await
-        .map_err(|_| AppError::InternalServerError("Something went wrong".into()))?
-    {
-        if media.media_type == MediaTypeEnum::Photo {
-            thumbnail_path = PhotoService::generate_photo_thumbnail(
-                &media.filepath,
-                &media.filename,
-                400,
-                &user,
-            )
-            .await
-            .map_err(|_| AppError::InternalServerError("Something went wrong".into()))?;
-        } else if media.media_type == MediaTypeEnum::Video {
-            thumbnail_path = VideoService::generate_video_thumbnail(
-                &media.filepath,
-                &media.filename,
-                400,
-                &user,
-            )
-            .await
-            .map_err(|_| AppError::InternalServerError("Something went wrong".into()))?;
+    if !fs::try_exists(&thumbnail_path).await? {
+        thumbnail_path = match media.media_type {
+            MediaTypeEnum::Photo => {
+                PhotoService::generate_photo_thumbnail(
+                    &media.filepath,
+                    &media.filename,
+                    THUMBNAIL_WIDTH,
+                    &user,
+                )
+                .await
+            }
+            _ => {
+                VideoService::generate_video_thumbnail(
+                    &media.filepath,
+                    &media.filename,
+                    THUMBNAIL_WIDTH,
+                    &user,
+                )
+                .await
+            }
         }
+        .map_err(|_| AppError::internal())?;
     }
 
-    DownloadService::download_thumbnail(&thumbnail_path).await
+    DownloadService::download_thumbnail(std::path::Path::new(&thumbnail_path)).await
 }
 
 pub async fn stream_media(
@@ -113,42 +131,29 @@ pub async fn stream_media(
     Path(id): Path<i32>,
     headers: HeaderMap,
 ) -> Result<Response, AppError> {
-    let media = MediaService::check_media_access(&state.db, id, user.id)
-        .await
-        .map_err(|_| AppError::InternalServerError("Something went wrong".into()))?;
+    let media = owned_media(&state, id, &user).await?;
+    let metadata = optional_metadata(&state, media.id).await?;
 
-    let metadata = MediaMetadataService::get_metadata_for_media(&state.db, media.id)
-        .await
-        .map_err(|_| AppError::InternalServerError("Something went wrong".into()))?;
-
-    let response = DownloadService::stream_media(media, metadata, headers).await?;
-
-    Ok(response)
+    DownloadService::stream_media(media, metadata, headers).await
 }
 
 pub async fn get_media_list(
     State(state): State<Arc<AppState>>,
+    Extension(user): Extension<UserModel>,
     Json(payload): Json<MediaListPayloadDto>,
 ) -> Result<Json<MediaListResponseDto>, AppError> {
-    match MediaService::media_list(&state.db, payload).await {
-        Ok(response) => Ok(Json(response)),
-        Err(_) => Err(AppError::InternalServerError(
-            "Something went wrong".to_string(),
-        )),
-    }
+    Ok(Json(
+        MediaService::media_list(&state.db, user.id, payload).await?,
+    ))
 }
 
 pub async fn get_media_detail(
     State(state): State<Arc<AppState>>,
+    Extension(user): Extension<UserModel>,
     Path(id): Path<i32>,
 ) -> Result<Json<MediaDetailResponseDto>, AppError> {
-    let media = MediaService::media_detail(&state.db, id)
-        .await
-        .map_err(|_| AppError::InternalServerError("Something went wrong".to_string()))?;
-
-    let metadata = MediaMetadataService::get_metadata_for_media(&state.db, media.id)
-        .await
-        .map_err(|_| AppError::InternalServerError("Something went wrong".to_string()))?;
+    let media = owned_media(&state, id, &user).await?;
+    let metadata = optional_metadata(&state, media.id).await?;
 
     Ok(Json((media, metadata).into()))
 }

@@ -12,7 +12,7 @@ pub struct FileService {}
 impl FileService {
     pub fn generate_file_hash(path: &str) -> Result<String, AppError> {
         let file = File::open(path)
-            .map_err(|_| (AppError::InternalServerError("Failed to open file".into())))?;
+            .map_err(|_| AppError::InternalServerError("Failed to open file".into()))?;
 
         let mut bufreader = BufReader::new(file);
         let mut hasher = Sha256::new();
@@ -21,7 +21,7 @@ impl FileService {
         loop {
             let bytes_read = bufreader
                 .read(&mut buffer)
-                .map_err(|_| (AppError::InternalServerError("Failed to generate hash".into())))?;
+                .map_err(|_| AppError::InternalServerError("Failed to generate hash".into()))?;
 
             if bytes_read == 0 {
                 break;
@@ -49,7 +49,16 @@ impl FileService {
             })
             .collect();
 
-        sanitized = sanitized.trim().to_string();
+        // Strip leading dots so the name can never be "." / ".." or a hidden file,
+        // and cap the length to stay well under filesystem name limits.
+        sanitized = sanitized
+            .trim()
+            .trim_start_matches('.')
+            .chars()
+            .take(200)
+            .collect::<String>()
+            .trim()
+            .to_string();
 
         if sanitized.is_empty() {
             sanitized = "default_filename".to_string();
@@ -60,6 +69,17 @@ impl FileService {
         format!("{prefix}{sanitized}")
     }
 
+    /// Opaque, filesystem-safe key for an in-progress upload. The client-supplied
+    /// name is hashed so it can never influence the path.
+    pub fn upload_session_key(original_file_name: &str, total_chunks: usize) -> String {
+        let mut hasher = Sha256::new();
+        hasher.update(original_file_name.as_bytes());
+        hasher.update(b"\0");
+        hasher.update(total_chunks.to_le_bytes());
+
+        format!("{:x}", hasher.finalize())
+    }
+
     fn generate_random_prefix(length: usize) -> String {
         let random_str: String = rand::rng()
             .sample_iter(&Alphanumeric)
@@ -68,5 +88,32 @@ impl FileService {
             .collect();
 
         format!("{}_{}", random_str, chrono::Utc::now().timestamp_millis())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sanitize_strips_traversal_and_separators() {
+        let name = FileService::sanitize_filename("../../etc/passwd");
+        assert!(!name.contains('/'));
+        assert!(!name.contains('\\'));
+        assert!(name.ends_with("_etc_passwd"));
+        assert_ne!(FileService::sanitize_filename(".."), "..");
+    }
+
+    #[test]
+    fn sanitize_caps_length() {
+        let name = FileService::sanitize_filename(&"a".repeat(1000));
+        assert!(name.len() < 260);
+    }
+
+    #[test]
+    fn upload_session_key_is_hex() {
+        let key = FileService::upload_session_key("../../evil", 3);
+        assert_eq!(key.len(), 64);
+        assert!(key.chars().all(|c| c.is_ascii_hexdigit()));
     }
 }

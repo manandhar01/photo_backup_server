@@ -62,7 +62,9 @@ impl UploadService {
             ));
         }
 
-        let temp_dir = format!("./uploads/{}/temp/{}", user.uuid, original_file_name);
+        // The client-supplied name never becomes part of a path.
+        let session_key = FileService::upload_session_key(&original_file_name, total_chunks);
+        let temp_dir = format!("./uploads/{}/temp/{}", user.uuid, session_key);
 
         fs::create_dir_all(&temp_dir)
             .map_err(|_| AppError::InternalServerError("Failed to create temp dir".into()))?;
@@ -100,7 +102,8 @@ impl UploadService {
                         .await;
             } else if mime_type.starts_with("video/") {
                 let _thumbnail =
-                    VideoService::generate_video_thumbnail(&final_path, &file_name, 400, user);
+                    VideoService::generate_video_thumbnail(&final_path, &file_name, 400, user)
+                        .await;
             }
         }
 
@@ -136,7 +139,8 @@ impl UploadService {
             .open(&output_path)
             .map_err(|_| (AppError::InternalServerError("Something went wrong".into())))?;
 
-        let temp_dir = format!("./uploads/{}/temp/{}", user.uuid, original_file_name);
+        let session_key = FileService::upload_session_key(original_file_name, total_chunks);
+        let temp_dir = format!("./uploads/{}/temp/{}", user.uuid, session_key);
 
         for chunk_number in 0..total_chunks {
             let chunk_path = format!("{temp_dir}/chunk_{chunk_number}");

@@ -1,6 +1,6 @@
 use axum::{body::Body, response::Response};
 use hyper::{HeaderMap, StatusCode};
-use std::path::PathBuf;
+use std::path::Path;
 use tokio::{
     fs::File,
     io::{AsyncReadExt, AsyncSeekExt, SeekFrom},
@@ -13,107 +13,173 @@ use crate::media::{
     models::{MediaMetadataModel, MediaModel},
 };
 
+/// Largest chunk a client may request from the download endpoint.
+pub const MAX_DOWNLOAD_CHUNK: usize = 8 * 1024 * 1024;
+
 pub struct DownloadService {}
 
 impl DownloadService {
+    /// Returns the body, the number of bytes read, and the total file size.
     pub async fn download_chunk(
         file_path: &str,
         payload: &MediaDownloadPayloadDto,
-    ) -> Result<(Body, usize), AppError> {
+    ) -> Result<(Body, usize, u64), AppError> {
+        if payload.chunk_size == 0 || payload.chunk_size > MAX_DOWNLOAD_CHUNK {
+            return Err(AppError::BadRequest(format!(
+                "chunk_size must be between 1 and {MAX_DOWNLOAD_CHUNK}"
+            )));
+        }
+
         let mut file = File::open(file_path)
             .await
-            .map_err(|_| AppError::InternalServerError("Failed to open file".into()))?;
+            .map_err(|_| AppError::NotFound("File not found".into()))?;
+        let file_size = file.metadata().await?.len();
 
-        file.seek(SeekFrom::Start(payload.offset))
-            .await
-            .map_err(|_| AppError::InternalServerError("Failed to seek file".into()))?;
-
-        let mut buffer = vec![0u8; payload.chunk_size];
-        let bytes_read = file
-            .read(&mut buffer)
-            .await
-            .map_err(|_| AppError::InternalServerError("Failed to read file".into()))?;
-
-        if bytes_read == 0 {
+        if payload.offset >= file_size {
             return Err(AppError::EndOfFile);
         }
 
-        let body = Body::from(buffer[..bytes_read].to_vec());
+        file.seek(SeekFrom::Start(payload.offset)).await?;
 
-        Ok((body, bytes_read))
+        let to_read = (file_size - payload.offset).min(payload.chunk_size as u64) as usize;
+        let mut buffer = vec![0u8; to_read];
+        file.read_exact(&mut buffer).await?;
+
+        Ok((Body::from(buffer), to_read, file_size))
     }
 
     pub async fn stream_media(
         media: MediaModel,
-        metadata: MediaMetadataModel,
+        metadata: Option<MediaMetadataModel>,
         headers: HeaderMap,
     ) -> Result<Response, AppError> {
-        let path = PathBuf::from(media.filepath);
+        let path = Path::new(&media.filepath);
 
-        if !path.exists() {
-            return Err(AppError::NotFound("File not found".into()));
-        }
-
-        let mime_type = metadata
-            .mime_type
-            .unwrap_or("application/octet-stream".to_string());
-
-        let file_size = match metadata.size {
-            Some(size) => size as u64,
-            None => 0,
-        };
-
-        let range_header = headers.get("range").and_then(|h| h.to_str().ok());
-
-        let (start, end) = if let Some(range) = range_header {
-            if let Some(range) = range.strip_prefix("bytes=") {
-                let parts: Vec<_> = range.split('-').collect();
-                let start = parts
-                    .first()
-                    .and_then(|s| s.parse::<u64>().ok())
-                    .unwrap_or(0);
-                let end = parts
-                    .get(1)
-                    .and_then(|e| e.parse::<u64>().ok())
-                    .unwrap_or(file_size - 1);
-                (start, end)
-            } else {
-                (0, file_size - 1)
-            }
-        } else {
-            (0, file_size - 1)
-        };
-        let chunk_size = end - start + 1;
-
-        let mut file = tokio::fs::File::open(&path).await.unwrap();
-        file.seek(SeekFrom::Start(start)).await.unwrap();
-
-        let stream = ReaderStream::with_capacity(file.take(chunk_size), 8192);
-
-        let response = Response::builder()
-            .status(StatusCode::PARTIAL_CONTENT)
-            .header("Content-Type", mime_type)
-            .header("Content-Length", chunk_size.to_string())
-            .header("Accept-Ranges", "bytes")
-            .header("Content-Range", format!("bytes {start}-{end}/{file_size}"))
-            .body(axum::body::Body::from_stream(stream))
-            .unwrap();
-
-        Ok(response)
-    }
-
-    pub async fn download_thumbnail(file_path: &str) -> Result<Response, AppError> {
-        let file = tokio::fs::File::open(&file_path)
+        let mut file = File::open(path)
             .await
             .map_err(|_| AppError::NotFound("File not found".into()))?;
-        let stream = tokio_util::io::ReaderStream::new(file);
+        let file_size = file.metadata().await?.len();
 
-        let response = Response::builder()
+        let mime_type = metadata
+            .and_then(|m| m.mime_type)
+            .unwrap_or_else(|| "application/octet-stream".to_string());
+
+        let range = headers.get("range").and_then(|h| h.to_str().ok());
+
+        let Some(range) = range else {
+            return Response::builder()
+                .status(StatusCode::OK)
+                .header("Content-Type", mime_type)
+                .header("Content-Length", file_size.to_string())
+                .header("Accept-Ranges", "bytes")
+                .body(Body::from_stream(ReaderStream::new(file)))
+                .map_err(|_| AppError::internal());
+        };
+
+        let (start, end) = parse_range(range, file_size)?;
+        let length = end - start + 1;
+
+        file.seek(SeekFrom::Start(start)).await?;
+        let stream = ReaderStream::with_capacity(file.take(length), 64 * 1024);
+
+        Response::builder()
+            .status(StatusCode::PARTIAL_CONTENT)
+            .header("Content-Type", mime_type)
+            .header("Content-Length", length.to_string())
+            .header("Accept-Ranges", "bytes")
+            .header("Content-Range", format!("bytes {start}-{end}/{file_size}"))
+            .body(Body::from_stream(stream))
+            .map_err(|_| AppError::internal())
+    }
+
+    pub async fn download_thumbnail(file_path: &Path) -> Result<Response, AppError> {
+        let file = File::open(file_path)
+            .await
+            .map_err(|_| AppError::NotFound("File not found".into()))?;
+
+        Response::builder()
             .status(StatusCode::OK)
-            .header("Content-Type", "image/jpeg")
-            .body(axum::body::Body::from_stream(stream))
-            .map_err(|_| AppError::InternalServerError("Failed to build response".into()))?;
+            .header("Content-Type", "image/webp")
+            .body(Body::from_stream(ReaderStream::new(file)))
+            .map_err(|_| AppError::InternalServerError("Failed to build response".into()))
+    }
+}
 
-        Ok(response)
+/// Parses a single `bytes=` range into an inclusive `(start, end)` clamped to the file.
+/// Supports `a-b`, `a-` and suffix `-n`. Unsatisfiable ranges yield 416.
+fn parse_range(header: &str, file_size: u64) -> Result<(u64, u64), AppError> {
+    let unsatisfiable = || AppError::RangeNotSatisfiable(file_size);
+
+    let spec = header
+        .trim()
+        .strip_prefix("bytes=")
+        .ok_or_else(unsatisfiable)?;
+
+    // Multiple ranges are not supported; serve the first.
+    let spec = spec.split(',').next().unwrap_or("").trim();
+    let (start_str, end_str) = spec.split_once('-').ok_or_else(unsatisfiable)?;
+
+    if file_size == 0 {
+        return Err(unsatisfiable());
+    }
+
+    let last = file_size - 1;
+
+    let (start, end) = if start_str.is_empty() {
+        let suffix: u64 = end_str.parse().map_err(|_| unsatisfiable())?;
+        if suffix == 0 {
+            return Err(unsatisfiable());
+        }
+        (file_size.saturating_sub(suffix), last)
+    } else {
+        let start: u64 = start_str.parse().map_err(|_| unsatisfiable())?;
+        let end = if end_str.is_empty() {
+            last
+        } else {
+            end_str
+                .parse::<u64>()
+                .map_err(|_| unsatisfiable())?
+                .min(last)
+        };
+        (start, end)
+    };
+
+    if start > end || start > last {
+        return Err(unsatisfiable());
+    }
+
+    Ok((start, end))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_range;
+    use crate::errors::app_error::AppError;
+
+    fn ok(h: &str, size: u64) -> (u64, u64) {
+        parse_range(h, size).unwrap()
+    }
+
+    fn is_416(h: &str, size: u64) -> bool {
+        matches!(parse_range(h, size), Err(AppError::RangeNotSatisfiable(_)))
+    }
+
+    #[test]
+    fn parses_ranges() {
+        assert_eq!(ok("bytes=0-99", 1000), (0, 99));
+        assert_eq!(ok("bytes=500-", 1000), (500, 999));
+        assert_eq!(ok("bytes=-10", 1000), (990, 999));
+        assert_eq!(ok("bytes=-5000", 1000), (0, 999));
+        assert_eq!(ok("bytes=900-5000", 1000), (900, 999));
+    }
+
+    #[test]
+    fn rejects_unsatisfiable() {
+        assert!(is_416("bytes=1000-", 1000));
+        assert!(is_416("bytes=50-10", 1000));
+        assert!(is_416("bytes=0-", 0));
+        assert!(is_416("bytes=-0", 1000));
+        assert!(is_416("items=0-1", 1000));
+        assert!(is_416("bytes=abc-", 1000));
     }
 }
