@@ -31,7 +31,7 @@ PostgreSQL · jsonwebtoken · ffmpeg
 | `POST` | `/auth/logout` | Revoke the refresh token sent as the bearer token (`204`) |
 | `GET` | `/auth/verify` | Check an access token |
 | `GET` | `/user/self` | Current user |
-| `POST` | `/media` | Upload a chunk (multipart: `fileName`, `chunkNumber`, `totalChunks`, `chunk`) |
+| `POST` | `/media` | Upload a chunk (multipart: `fileName`, `chunkNumber`, `totalChunks`, `chunk`, optional `uploadId`) |
 | `POST` | `/media/list` | List media with pagination |
 | `GET` | `/media/{id}` | Media details and metadata |
 | `DELETE` | `/media/{id}` | Delete media and its stored file and thumbnail (`204`) |
@@ -43,6 +43,10 @@ All `/media` and `/user` routes need an access token. Media routes only return t
 media; anything else is `404`. `/media/list` takes `limit` (1–100, default 20), `offset` and `sort`:
 `"taken"` (default, newest capture date first, using upload time when a file has no date) or
 `"uploaded"` (newest uploads first).
+
+Clients should send the same random `uploadId` (letters, digits, `-`, `_`; up to 128 characters)
+with every chunk of one upload. This keeps two uploads that share a file name and chunk count
+apart. Without it, those uploads share server-side state and can corrupt each other.
 
 When the last chunk of an upload arrives, the response includes `media_id`. If the user already
 has a file with the same SHA-256, the new copy is discarded and the response has

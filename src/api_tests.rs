@@ -146,14 +146,32 @@ impl TestApp {
         total_chunks: usize,
         data: &[u8],
     ) -> TestResponse {
+        self.upload_chunk_with_id(token, file_name, None, chunk_number, total_chunks, data)
+            .await
+    }
+
+    async fn upload_chunk_with_id(
+        &self,
+        token: &str,
+        file_name: &str,
+        upload_id: Option<&str>,
+        chunk_number: usize,
+        total_chunks: usize,
+        data: &[u8],
+    ) -> TestResponse {
         let boundary = "test-boundary-7MA4YWxkTrZu0gW";
         let mut body = Vec::new();
 
-        for (name, value) in [
+        let mut fields = vec![
             ("fileName", file_name.to_string()),
             ("chunkNumber", chunk_number.to_string()),
             ("totalChunks", total_chunks.to_string()),
-        ] {
+        ];
+        if let Some(id) = upload_id {
+            fields.push(("uploadId", id.to_string()));
+        }
+
+        for (name, value) in fields {
             body.extend_from_slice(
                 format!(
                     "--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n"
@@ -1078,4 +1096,71 @@ async fn list_sorts_by_date_taken_or_upload(pool: PgPool) {
         )
         .await;
     assert!(bad.status.is_client_error(), "{}", bad.status);
+}
+
+// ---------------------------------------------------------------- upload ids
+
+#[sqlx::test(migrations = "./migrations")]
+async fn concurrent_same_name_uploads_with_ids_do_not_mix(pool: PgPool) {
+    let app = test_app(pool);
+    let (alice, _) = app.user("alice").await;
+
+    // Two different files that share a name and chunk count, e.g. IMG_0001.jpg
+    // from two phones, uploaded at the same time with interleaved chunks.
+    let first = png_variant(10);
+    let second = png_variant(200);
+    let (f_half, s_half) = (first.len() / 2, second.len() / 2);
+
+    let steps = [
+        ("phone-a", 0, &first[..f_half]),
+        ("phone-b", 0, &second[..s_half]),
+        ("phone-a", 1, &first[f_half..]),
+        ("phone-b", 1, &second[s_half..]),
+    ];
+
+    let mut completed = Vec::new();
+    for (id, chunk, data) in steps {
+        let res = app
+            .upload_chunk_with_id(&alice, "IMG_0001.png", Some(id), chunk, 2, data)
+            .await;
+        assert_eq!(
+            res.status,
+            StatusCode::OK,
+            "{id} chunk {chunk}: {:?}",
+            res.json()
+        );
+        if let Some(media_id) = res.json()["media_id"].as_i64() {
+            completed.push((id, media_id));
+        }
+    }
+
+    assert_eq!(completed.len(), 2, "both uploads complete: {completed:?}");
+
+    let list = app.list(&alice).await;
+    assert_eq!(list["pagination"]["total"], 2);
+
+    for (id, expected) in [("phone-a", &first), ("phone-b", &second)] {
+        let media_id = completed.iter().find(|(c, _)| *c == id).unwrap().1;
+        let item = list["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|m| m["id"].as_i64() == Some(media_id))
+            .unwrap();
+        let stored = std::fs::read(item["filepath"].as_str().unwrap()).unwrap();
+        assert_eq!(&stored, expected, "{id} stored intact");
+    }
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn invalid_upload_id_is_rejected(pool: PgPool) {
+    let app = test_app(pool);
+    let (alice, _) = app.user("alice").await;
+
+    for bad in ["../etc", "has space", "", &"x".repeat(129)] {
+        let res = app
+            .upload_chunk_with_id(&alice, "a.png", Some(bad), 0, 1, &png_variant(1))
+            .await;
+        assert_eq!(res.status, StatusCode::BAD_REQUEST, "uploadId {bad:?}");
+    }
 }

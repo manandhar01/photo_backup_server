@@ -87,13 +87,22 @@ impl FileService {
             .join(format!("{stem}.webp")))
     }
 
-    /// Opaque, filesystem-safe key for an in-progress upload. The client-supplied
-    /// name is hashed so it can never influence the path.
-    pub fn upload_session_key(original_file_name: &str, total_chunks: usize) -> String {
+    /// Opaque, filesystem-safe key for an in-progress upload. Client input is
+    /// hashed so it can never influence the path. `upload_id` (sent by the
+    /// client per upload) keeps two uploads of the same name and size apart.
+    pub fn upload_session_key(
+        original_file_name: &str,
+        total_chunks: usize,
+        upload_id: Option<&str>,
+    ) -> String {
         let mut hasher = Sha256::new();
         hasher.update(original_file_name.as_bytes());
         hasher.update(b"\0");
         hasher.update(total_chunks.to_le_bytes());
+        if let Some(id) = upload_id {
+            hasher.update(b"\0");
+            hasher.update(id.as_bytes());
+        }
 
         format!("{:x}", hasher.finalize())
     }
@@ -130,8 +139,21 @@ mod tests {
 
     #[test]
     fn upload_session_key_is_hex() {
-        let key = FileService::upload_session_key("../../evil", 3);
+        let key = FileService::upload_session_key("../../evil", 3, Some("abc"));
         assert_eq!(key.len(), 64);
         assert!(key.chars().all(|c| c.is_ascii_hexdigit()));
+    }
+
+    #[test]
+    fn upload_session_key_separates_upload_ids() {
+        let a = FileService::upload_session_key("IMG_0001.jpg", 2, Some("first"));
+        let b = FileService::upload_session_key("IMG_0001.jpg", 2, Some("second"));
+        let legacy = FileService::upload_session_key("IMG_0001.jpg", 2, None);
+        assert_ne!(a, b);
+        assert_ne!(a, legacy);
+        assert_eq!(
+            a,
+            FileService::upload_session_key("IMG_0001.jpg", 2, Some("first"))
+        );
     }
 }

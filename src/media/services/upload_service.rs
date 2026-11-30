@@ -16,6 +16,9 @@ use crate::media::{
 };
 use crate::user::{models::UserModel, services::UserService};
 
+/// Longest accepted client upload id.
+const MAX_UPLOAD_ID_LEN: usize = 128;
+
 /// Upper bound on chunks per file; with the default 16 MiB chunk limit this is ~1.6 TB.
 pub const MAX_TOTAL_CHUNKS: usize = 100_000;
 const THUMBNAIL_WIDTH: u32 = 400;
@@ -43,6 +46,8 @@ fn multipart_error(error: MultipartError, message: &str) -> AppError {
 
 struct ChunkUpload {
     original_file_name: String,
+    /// Optional client id for this upload; older clients don't send one.
+    upload_id: Option<String>,
     chunk_number: usize,
     total_chunks: usize,
     chunk_data: Vec<u8>,
@@ -57,8 +62,11 @@ impl UploadService {
         let upload = Self::parse_multipart(multipart).await?;
 
         let user_dir = UserService::create_user_directory(&state.upload_dir, user).await?;
-        let session_key =
-            FileService::upload_session_key(&upload.original_file_name, upload.total_chunks);
+        let session_key = FileService::upload_session_key(
+            &upload.original_file_name,
+            upload.total_chunks,
+            upload.upload_id.as_deref(),
+        );
         let temp_dir = user_dir.join("temp").join(&session_key);
 
         fs::create_dir_all(&temp_dir).await?;
@@ -125,6 +133,7 @@ impl UploadService {
 
     async fn parse_multipart(mut multipart: Multipart) -> Result<ChunkUpload, AppError> {
         let mut original_file_name = String::new();
+        let mut upload_id: Option<String> = None;
         let mut chunk_number: Option<usize> = None;
         let mut total_chunks: Option<usize> = None;
         let mut chunk_data = Vec::new();
@@ -142,6 +151,13 @@ impl UploadService {
                         .text()
                         .await
                         .map_err(|e| multipart_error(e, "Invalid fileName"))?;
+                }
+                "uploadId" => {
+                    let text = field
+                        .text()
+                        .await
+                        .map_err(|e| multipart_error(e, "Invalid uploadId"))?;
+                    upload_id = Some(text.trim().to_string());
                 }
                 "chunkNumber" => {
                     let text = field.text().await.unwrap_or_default();
@@ -185,8 +201,23 @@ impl UploadService {
             return Err(bad_request("chunkNumber must be less than totalChunks"));
         }
 
+        if let Some(id) = &upload_id {
+            let valid = !id.is_empty()
+                && id.len() <= MAX_UPLOAD_ID_LEN
+                && id
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+
+            if !valid {
+                return Err(bad_request(
+                    "uploadId must be 1-128 characters of letters, digits, '-' or '_'",
+                ));
+            }
+        }
+
         Ok(ChunkUpload {
             original_file_name,
+            upload_id,
             chunk_number,
             total_chunks,
             chunk_data,
