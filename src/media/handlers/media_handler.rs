@@ -11,8 +11,9 @@ use crate::app::AppState;
 use crate::errors::app_error::AppError;
 use crate::media::{
     dtos::{
-        MediaDetailResponseDto, MediaDownloadPayloadDto, MediaListPayloadDto, MediaListResponseDto,
-        UploadResponseDto,
+        CheckHashesPayloadDto, CheckHashesResponseDto, MediaDetailResponseDto,
+        MediaDownloadPayloadDto, MediaListPayloadDto, MediaListResponseDto, UploadResponseDto,
+        MAX_HASHES_PER_REQUEST,
     },
     enums::media_type_enum::MediaTypeEnum,
     models::{MediaMetadataModel, MediaModel},
@@ -230,4 +231,35 @@ pub async fn delete_media(
     }
 
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// Tells a client which files (by SHA-256) are already backed up, so it can
+/// skip uploading them.
+pub async fn check_hashes(
+    State(state): State<Arc<AppState>>,
+    Extension(user): Extension<UserModel>,
+    Json(payload): Json<CheckHashesPayloadDto>,
+) -> Result<Json<CheckHashesResponseDto>, AppError> {
+    if payload.hashes.len() > MAX_HASHES_PER_REQUEST {
+        return Err(AppError::BadRequest(format!(
+            "At most {MAX_HASHES_PER_REQUEST} hashes per request"
+        )));
+    }
+
+    let is_sha256_hex = |h: &str| {
+        h.len() == 64
+            && h.bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    };
+
+    if let Some(bad) = payload.hashes.iter().find(|h| !is_sha256_hex(h)) {
+        return Err(AppError::BadRequest(format!(
+            "Not a lowercase hex SHA-256: {}",
+            bad.chars().take(80).collect::<String>()
+        )));
+    }
+
+    let existing = MediaService::find_existing_hashes(&state.db, user.id, &payload.hashes).await?;
+
+    Ok(Json(CheckHashesResponseDto { existing }))
 }

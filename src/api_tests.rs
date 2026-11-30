@@ -1383,3 +1383,129 @@ async fn preview_is_only_for_photos(pool: PgPool) {
         .await;
     assert_eq!(res.status, StatusCode::NOT_FOUND, "other user");
 }
+
+// ---------------------------------------------------------------- check-hashes
+
+fn sha256_hex(data: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    format!("{:x}", Sha256::digest(data))
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn check_hashes_reports_only_the_callers_live_media(pool: PgPool) {
+    let app = test_app(pool);
+    let (alice, _) = app.user("alice").await;
+    let (bob, _) = app.user("bob").await;
+
+    let kept = png_variant(1);
+    let deleted = png_variant(2);
+    let never_uploaded = png_variant(3);
+
+    let kept_id = app
+        .upload_chunk(&alice, "kept.png", 0, 1, &kept)
+        .await
+        .json()["media_id"]
+        .as_i64()
+        .unwrap();
+    let deleted_id = app
+        .upload_chunk(&alice, "gone.png", 0, 1, &deleted)
+        .await
+        .json()["media_id"]
+        .as_i64()
+        .unwrap();
+    let res = app
+        .request(
+            Method::DELETE,
+            &format!("/media/{deleted_id}"),
+            Some(&alice),
+            None,
+            &[],
+        )
+        .await;
+    assert_eq!(res.status, StatusCode::NO_CONTENT);
+
+    let hashes = json!({ "hashes": [
+        sha256_hex(&kept),
+        sha256_hex(&deleted),
+        sha256_hex(&never_uploaded),
+        sha256_hex(&kept),
+    ]});
+
+    let res = app
+        .request(
+            Method::POST,
+            "/media/check-hashes",
+            Some(&alice),
+            Some(hashes.clone()),
+            &[],
+        )
+        .await;
+    assert_eq!(res.status, StatusCode::OK, "{:?}", res.json());
+    assert_eq!(
+        res.json()["existing"],
+        json!([{ "hash": sha256_hex(&kept), "media_id": kept_id }])
+    );
+
+    // Bob has none of Alice's files.
+    let res = app
+        .request(
+            Method::POST,
+            "/media/check-hashes",
+            Some(&bob),
+            Some(hashes),
+            &[],
+        )
+        .await;
+    assert_eq!(res.json()["existing"], json!([]));
+
+    let res = app
+        .request(
+            Method::POST,
+            "/media/check-hashes",
+            Some(&alice),
+            Some(json!({ "hashes": [] })),
+            &[],
+        )
+        .await;
+    assert_eq!(res.json()["existing"], json!([]));
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn check_hashes_validates_input(pool: PgPool) {
+    let app = test_app(pool);
+    let (alice, _) = app.user("alice").await;
+
+    let upper = sha256_hex(b"x").to_uppercase();
+    let too_many: Vec<String> = (0..501)
+        .map(|i| sha256_hex(&[i as u8, (i >> 8) as u8]))
+        .collect();
+
+    for body in [
+        json!({ "hashes": ["abc"] }),
+        json!({ "hashes": [upper] }),
+        json!({ "hashes": ["'; drop table media; --"] }),
+        json!({ "hashes": too_many }),
+    ] {
+        let res = app
+            .request(
+                Method::POST,
+                "/media/check-hashes",
+                Some(&alice),
+                Some(body),
+                &[],
+            )
+            .await;
+        assert_eq!(res.status, StatusCode::BAD_REQUEST);
+    }
+
+    let res = app
+        .request(
+            Method::POST,
+            "/media/check-hashes",
+            None,
+            Some(json!({ "hashes": [] })),
+            &[],
+        )
+        .await;
+    assert_eq!(res.status, StatusCode::UNAUTHORIZED);
+}
