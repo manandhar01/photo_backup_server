@@ -1,4 +1,4 @@
-use rand::{distr::Alphanumeric, Rng};
+use rand::{distr::Alphanumeric, RngExt};
 use sha2::{Digest, Sha256};
 use std::{
     fs::File,
@@ -8,6 +8,7 @@ use std::{
 
 use crate::errors::app_error::AppError;
 use crate::user::{models::UserModel, services::UserService};
+use crate::utility::hex::to_hex;
 
 pub struct FileService {}
 
@@ -34,7 +35,7 @@ impl FileService {
 
         let result = hasher.finalize();
 
-        Ok(format!("{result:x}"))
+        Ok(to_hex(&result))
     }
 
     pub fn sanitize_filename(filename: &str) -> String {
@@ -121,7 +122,7 @@ impl FileService {
             hasher.update(id.as_bytes());
         }
 
-        format!("{:x}", hasher.finalize())
+        to_hex(&hasher.finalize())
     }
 
     fn generate_random_prefix(length: usize) -> String {

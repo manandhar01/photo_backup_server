@@ -5,27 +5,32 @@ edition = "2021"
 
 [dependencies]
 axum = { version = "0.8.1", features = ["multipart"] }
-axum-extra = { version = "0.10.1", features = ["typed-header"] }
-bcrypt = "0.17.0"
+axum-extra = { version = "0.12.6", features = ["typed-header"] }
+bcrypt = "0.19.3"
 chrono = { version = "0.4.40", features = ["serde"] }
 dotenvy = "0.15.7"
 ffprobe = "0.4.0"
 fs4 = "1.1.0"
 hyper = "1.6.0"
-image = "0.25.6"
+# Default formats minus "avif", which only adds an AVIF encoder (unused; AVIF
+# decoding is the separate "avif-native" feature) and pulls in rav1e.
+image = { version = "0.25.10", default-features = false, features = [
+    "rayon", "bmp", "dds", "exr", "ff", "gif", "hdr", "ico", "jpeg", "png", "pnm",
+    "qoi", "tga", "tiff", "webp",
+] }
 imageinfo = "0.7.27"
-infer = "0.19.0"
-jsonwebtoken = "9.3.1"
+infer = "0.22.0"
+jsonwebtoken = { version = "12.0.0", default-features = false, features = ["rust_crypto"] }
 kamadak-exif = "0.6.1"
-rand = "0.9.1"
+rand = "0.10.4"
 serde = { version = "1.0.219", features = ["derive"] }
 serde_json = "1.0.140"
-sha2 = "0.10.8"
-sqlx = { version = "0.8.3", features = ["runtime-tokio-native-tls", "postgres", "chrono", "uuid"] }
+sha2 = "0.11.2"
+sqlx = { version = "0.9.1", features = ["runtime-tokio", "tls-native-tls", "postgres", "chrono", "uuid"] }
 tokio = { version = "1.44.1", features = ["full"] }
 tokio-util = { version = "0.7.15", features = ["io"] }
 tower = "0.5.2"
-tower-http = { version = "0.6.2", features = ["cors", "limit"] }
+tower-http = { version = "0.7.1", features = ["cors", "limit"] }
 tracing = "0.1.41"
 tracing-subscriber = { version = "0.3.19", features = ["env-filter", "fmt"] }
 uuid = { version = "1.16.0", features = ["serde", "v4"] }

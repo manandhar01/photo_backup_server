@@ -1632,7 +1632,7 @@ async fn preview_is_only_for_photos(pool: PgPool) {
 
 fn sha256_hex(data: &[u8]) -> String {
     use sha2::{Digest, Sha256};
-    format!("{:x}", Sha256::digest(data))
+    crate::utility::hex::to_hex(&Sha256::digest(data))
 }
 
 #[sqlx::test(migrations = "./migrations")]
@@ -2602,11 +2602,18 @@ async fn backup_copies_database_and_files_and_can_be_restored(pool: PgPool) {
     assert_eq!(dumps.len(), 1, "{dumps:?}");
 
     // Restore drill: the dump loads into an empty database with every row.
-    let restored = format!("{database}_restore");
-    sqlx::query(&format!(r#"create database "{restored}""#))
-        .execute(&pool)
-        .await
-        .unwrap();
+    // Postgres cuts names at 63 bytes, and sqlx's test names are long, so
+    // "<name>_restore" could truncate back to the test database's own name.
+    let suffix = &database[database.len().saturating_sub(40)..];
+    let restored = format!("restore_{suffix}");
+    // Database names can't be bound parameters; this one is built from the
+    // test database's own name, not from input.
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        r#"create database "{restored}""#
+    )))
+    .execute(&pool)
+    .await
+    .unwrap();
     let out = std::process::Command::new("pg_restore")
         .args(["--no-owner", "--dbname", &database_url_for(&restored)])
         .arg(&dumps[0])
@@ -2624,10 +2631,12 @@ async fn backup_copies_database_and_files_and_can_be_restored(pool: PgPool) {
             .await
             .unwrap();
     copy.close().await;
-    sqlx::query(&format!(r#"drop database "{restored}""#))
-        .execute(&pool)
-        .await
-        .unwrap();
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        r#"drop database "{restored}""#
+    )))
+    .execute(&pool)
+    .await
+    .unwrap();
     assert_eq!(
         rows,
         vec![
