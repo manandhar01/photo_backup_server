@@ -12,7 +12,12 @@ dotenvy = "0.15.7"
 ffprobe = "0.4.0"
 fs4 = "1.1.0"
 hyper = "1.6.0"
-image = "0.25.6"
+# Default formats minus "avif", which only adds an AVIF encoder (unused; AVIF
+# decoding is the separate "avif-native" feature) and pulls in rav1e.
+image = { version = "0.25.10", default-features = false, features = [
+    "rayon", "bmp", "dds", "exr", "ff", "gif", "hdr", "ico", "jpeg", "png", "pnm",
+    "qoi", "tga", "tiff", "webp",
+] }
 imageinfo = "0.7.27"
 infer = "0.22.0"
 jsonwebtoken = { version = "12.0.0", default-features = false, features = ["rust_crypto"] }
