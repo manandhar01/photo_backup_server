@@ -7,8 +7,9 @@ use std::{path::PathBuf, sync::Arc};
 use tower_http::cors::CorsLayer;
 
 use crate::auth::routes::auth_routes;
-use crate::config::{get_frontend_origins, get_upload_dir};
+use crate::config::{get_frontend_origins, get_upload_dir, get_upload_temp_ttl};
 use crate::media::routes::media_routes;
+use crate::media::services::CleanupService;
 use crate::test::routes::test_routes;
 use crate::user::routes::user_routes;
 
@@ -39,6 +40,9 @@ pub async fn create_app() -> Router {
         db: pool,
         upload_dir: get_upload_dir(),
     });
+
+    // Started here rather than in build_router so tests don't spawn it.
+    CleanupService::spawn_upload_temp_sweeper(state.upload_dir.clone(), get_upload_temp_ttl());
 
     build_router(state).layer(cors_layer())
 }
