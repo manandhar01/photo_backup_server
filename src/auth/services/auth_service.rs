@@ -31,7 +31,7 @@ impl AuthService {
         encode(
             &Header::default(),
             &claims,
-            &EncodingKey::from_secret(secret.as_bytes()),
+            &EncodingKey::from_secret(secret.as_bytes())?,
         )
     }
 
@@ -54,7 +54,7 @@ impl AuthService {
         encode(
             &Header::default(),
             &claims,
-            &EncodingKey::from_secret(secret.as_bytes()),
+            &EncodingKey::from_secret(secret.as_bytes())?,
         )
     }
 
@@ -62,7 +62,7 @@ impl AuthService {
         let secret = get_jwt_secret();
         decode::<ClaimsDto>(
             token,
-            &DecodingKey::from_secret(secret.as_bytes()),
+            &DecodingKey::from_secret(secret.as_bytes())?,
             &Validation::default(),
         )
         .map(|data| data.claims)
