@@ -73,6 +73,7 @@ Uploaded files are stored under `UPLOAD_DIR` (default `./uploads`).
 | `JWT_REFRESH_VALIDITY` | `172800` | Refresh token lifetime, seconds |
 | `UPLOAD_DIR` | `./uploads` | Storage root for uploads and thumbnails |
 | `MAX_CHUNK_BYTES` | `16777216` | Max size of one upload chunk |
+| `UPLOAD_TEMP_TTL_HOURS` | `24` | Unfinished uploads with no new chunks for this long are deleted (checked hourly) |
 | `FRONTEND_ORIGIN` | any origin | Comma-separated CORS allow-list |
 
 ## Tests
@@ -80,6 +81,9 @@ Uploaded files are stored under `UPLOAD_DIR` (default `./uploads`).
 ```bash
 cargo test
 ```
+
+CI (`.github/workflows/ci.yml`) runs `cargo fmt --check`, `cargo clippy -- -D warnings` and
+`cargo test` against Postgres 16 on every pull request and push to `master`.
 
 The API tests use `#[sqlx::test]`, which creates a fresh database per test, so `DATABASE_URL`
 must point at a Postgres server where the user can create databases. The video test runs only

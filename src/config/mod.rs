@@ -37,6 +37,19 @@ pub fn get_upload_dir() -> std::path::PathBuf {
         .into()
 }
 
+/// How long an unfinished upload's chunks are kept without activity.
+pub fn get_upload_temp_ttl() -> std::time::Duration {
+    let default_hours = 24;
+
+    let hours = env::var("UPLOAD_TEMP_TTL_HOURS")
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+        .filter(|h| *h > 0)
+        .unwrap_or(default_hours);
+
+    std::time::Duration::from_secs(hours * 60 * 60)
+}
+
 pub fn get_max_chunk_bytes() -> usize {
     let default_value = 16 * 1024 * 1024;
 
