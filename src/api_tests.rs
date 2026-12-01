@@ -70,6 +70,8 @@ fn build_test_app(
         integrity_scan_interval: None,
         backup: backup.map(|make| make(upload_dir.path())),
         playback: Default::default(),
+        // Accounts named "admin" (admin@example.com) are admins in tests.
+        admin_emails: vec!["admin@example.com".into()],
     });
 
     let router =
@@ -4527,4 +4529,149 @@ async fn unreadable_videos_are_marked_failed_and_streamed_as_stored(pool: PgPool
             .await
             .unwrap();
     assert_eq!(checked, 0);
+}
+
+// ---------------------------------------------------------------- devices & admin
+
+#[sqlx::test(migrations = "./migrations")]
+async fn phones_report_backups_and_only_the_admin_sees_them(pool: PgPool) {
+    let app = test_app(pool);
+    let (admin, _) = app.user("admin").await;
+    let (alice, _) = app.user("alice").await;
+    let (bob, _) = app.user("bob").await;
+
+    let report = |token: String, body: Value| {
+        let app = &app;
+        async move {
+            app.request(
+                Method::POST,
+                "/devices/report",
+                Some(&token),
+                Some(body),
+                &[],
+            )
+            .await
+            .status
+        }
+    };
+
+    // Alice's phone: a full backup yesterday, then a skipped attempt today.
+    let yesterday = (chrono::Utc::now() - chrono::Duration::days(1)).to_rfc3339();
+    assert_eq!(
+        report(
+            alice.clone(),
+            json!({
+                "device_key": "alice-phone", "name": "Alice's iPhone", "platform": "ios",
+                "app_version": "1.0.0", "attempted_at": yesterday, "outcome": "complete",
+                "backed_up": 120, "total": 120
+            })
+        )
+        .await,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        report(
+            alice.clone(),
+            json!({
+                "device_key": "alice-phone", "name": "Alice's iPhone", "platform": "ios",
+                "outcome": "skipped", "message": "Waiting for Wi-Fi"
+            })
+        )
+        .await,
+        StatusCode::NO_CONTENT
+    );
+    // A phone clock in the future isn't trusted.
+    assert_eq!(
+        report(
+            bob.clone(),
+            json!({
+                "device_key": "bob-phone", "name": "Pixel 9", "platform": "android",
+                "attempted_at": "2099-01-01T00:00:00Z", "outcome": "partial",
+                "backed_up": 10, "total": 50
+            })
+        )
+        .await,
+        StatusCode::NO_CONTENT
+    );
+    // Bob using the same device key as Alice is a different phone.
+    assert_eq!(
+        report(
+            bob.clone(),
+            json!({
+                "device_key": "alice-phone", "name": "Old tablet", "platform": "android",
+                "outcome": "failed", "message": "Can't reach the server"
+            })
+        )
+        .await,
+        StatusCode::NO_CONTENT
+    );
+    app.upload_chunk(&alice, "a.png", 0, 1, &png_variant(21))
+        .await;
+
+    // Invalid reports.
+    for bad in [
+        json!({ "device_key": "", "name": "x", "platform": "ios", "outcome": "complete" }),
+        json!({ "device_key": "k", "name": " ", "platform": "ios", "outcome": "complete" }),
+        json!({ "device_key": "k", "name": "x", "platform": "windows", "outcome": "complete" }),
+        json!({ "device_key": "k", "name": "x", "platform": "ios", "outcome": "great" }),
+        json!({ "device_key": "k", "name": "x", "platform": "ios", "outcome": "complete", "total": -1 }),
+    ] {
+        let status = report(alice.clone(), bad.clone()).await;
+        assert!(status.is_client_error(), "{bad}: {status}");
+    }
+    let res = app
+        .request(Method::POST, "/devices/report", None, Some(json!({})), &[])
+        .await;
+    assert_eq!(res.status, StatusCode::UNAUTHORIZED);
+
+    // Only the admin sees the overview, and is told so by /user/self.
+    for (token, admin_flag) in [(&alice, false), (&admin, true)] {
+        let me = app
+            .json(Method::GET, "/user/self", token, None)
+            .await
+            .json();
+        assert_eq!(me["is_admin"], admin_flag);
+    }
+    let res = app.json(Method::GET, "/admin/backups", &alice, None).await;
+    assert_eq!(res.status, StatusCode::FORBIDDEN);
+
+    let res = app.json(Method::GET, "/admin/backups", &admin, None).await;
+    assert_eq!(res.status, StatusCode::OK);
+    let overview = res.json();
+    assert_eq!(overview["stale_after_days"], 3);
+    let users = overview["users"].as_array().unwrap();
+    let names: Vec<_> = users
+        .iter()
+        .map(|u| u["username"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["admin", "alice", "bob"]);
+
+    let alice_row = &users[1];
+    assert_eq!(alice_row["library_count"], 1);
+    assert!(alice_row["last_upload_at"].is_string());
+    let phones = alice_row["devices"].as_array().unwrap();
+    assert_eq!(phones.len(), 1);
+    let phone = &phones[0];
+    assert_eq!(phone["name"], "Alice's iPhone");
+    assert_eq!(phone["app_version"], "1.0.0");
+    // The skip didn't wipe the last complete backup or the counts.
+    assert_eq!(phone["last_error"], "Waiting for Wi-Fi");
+    assert_eq!(phone["backed_up"], 120);
+    assert_eq!(phone["total"], 120);
+    let complete =
+        chrono::DateTime::parse_from_rfc3339(phone["last_complete_at"].as_str().unwrap()).unwrap();
+    let attempt =
+        chrono::DateTime::parse_from_rfc3339(phone["last_attempt_at"].as_str().unwrap()).unwrap();
+    assert!(attempt > complete);
+
+    let bob_phones = users[2]["devices"].as_array().unwrap();
+    assert_eq!(bob_phones.len(), 2);
+    let pixel = bob_phones.iter().find(|d| d["name"] == "Pixel 9").unwrap();
+    assert!(pixel["last_complete_at"].is_null());
+    assert_eq!(pixel["last_error"], "Didn't finish");
+    let attempted =
+        chrono::DateTime::parse_from_rfc3339(pixel["last_attempt_at"].as_str().unwrap()).unwrap();
+    assert!(attempted.with_timezone(&chrono::Utc) <= chrono::Utc::now());
+    // Device keys and other internals aren't exposed.
+    assert!(pixel.get("device_key").is_none());
 }

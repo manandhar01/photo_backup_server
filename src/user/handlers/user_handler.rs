@@ -62,5 +62,7 @@ pub async fn get_self(
     State(state): State<Arc<AppState>>,
     Extension(current): Extension<UserModel>,
 ) -> Result<Json<UserResponseDto>, AppError> {
-    load_user(&state, current.id).await
+    let Json(mut user) = load_user(&state, current.id).await?;
+    user.is_admin = state.is_admin(&current);
+    Ok(Json(user))
 }

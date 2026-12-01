@@ -6,6 +6,8 @@ use crate::errors::error_response_dto::ErrorResponseDto;
 pub enum AppError {
     BadRequest(String),
     Unauthorized(String),
+    /// Signed in, but not allowed (e.g. admin only).
+    Forbidden(String),
     NotFound(String),
     Conflict(String),
     PayloadTooLarge(String),

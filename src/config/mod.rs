@@ -142,6 +142,17 @@ pub fn get_max_chunk_bytes() -> usize {
         .unwrap_or(default_value)
 }
 
+/// Accounts with admin rights (seeing everyone's backup status), by email,
+/// from the comma-separated `ADMIN_EMAILS`. Compared case-insensitively.
+pub fn get_admin_emails() -> Vec<String> {
+    env::var("ADMIN_EMAILS")
+        .unwrap_or_default()
+        .split(',')
+        .map(|s| s.trim().to_lowercase())
+        .filter(|s| !s.is_empty())
+        .collect()
+}
+
 pub fn get_frontend_origins() -> Vec<String> {
     env::var("FRONTEND_ORIGIN")
         .unwrap_or_default()
