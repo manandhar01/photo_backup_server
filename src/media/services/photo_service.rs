@@ -15,7 +15,7 @@ use std::{
 use crate::errors::app_error::AppError;
 use crate::media::{
     models::MediaMetadataModel,
-    services::{ThumbnailService, VideoService, THUMBNAIL_SIZE},
+    services::{LocationService, ThumbnailService, VideoService, THUMBNAIL_SIZE},
 };
 
 /// Longest edge of a generated preview.
@@ -60,6 +60,10 @@ impl PhotoService {
 
         match Reader::new().read_from_container(&mut bufreader) {
             Ok(exif) => {
+                if let Some((lat, lon)) = LocationService::from_exif(&exif) {
+                    metadata.latitude = Some(lat);
+                    metadata.longitude = Some(lon);
+                }
                 for field in exif.fields() {
                     match field.tag {
                         Tag::PixelXDimension => {

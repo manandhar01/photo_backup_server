@@ -40,6 +40,16 @@ impl MediaKind {
     }
 }
 
+/// A map area: items whose location falls inside it. `west` greater than
+/// `east` means the area crosses the 180th meridian.
+#[derive(Deserialize, Debug, Clone, Copy)]
+pub struct BoundsDto {
+    pub south: f64,
+    pub west: f64,
+    pub north: f64,
+    pub east: f64,
+}
+
 #[derive(Deserialize)]
 pub struct TrashListPayloadDto {
     pub limit: Option<i64>,
@@ -58,4 +68,6 @@ pub struct MediaListPayloadDto {
     pub media_type: Option<MediaKind>,
     /// Words that must all appear in the file name or camera make/model.
     pub q: Option<String>,
+    /// Only items taken inside this area.
+    pub bounds: Option<BoundsDto>,
 }

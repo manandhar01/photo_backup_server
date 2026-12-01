@@ -14,7 +14,7 @@ use crate::config::{
     get_trash_retention_days, get_upload_dir, get_upload_temp_ttl,
 };
 use crate::media::routes::media_routes;
-use crate::media::services::{CleanupService, ThumbnailService, TrashService};
+use crate::media::services::{CleanupService, LocationService, ThumbnailService, TrashService};
 use crate::storage::{routes::storage_routes, services::IntegrityService};
 use crate::test::routes::test_routes;
 use crate::user::routes::user_routes;
@@ -75,6 +75,7 @@ pub async fn create_app() -> Router {
     // Started here rather than in build_router so tests don't spawn them.
     CleanupService::spawn_upload_temp_sweeper(state.upload_dir.clone(), get_upload_temp_ttl());
     ThumbnailService::spawn_upgrade(state.db.clone(), state.upload_dir.clone());
+    LocationService::spawn_backfill(state.db.clone());
     TrashService::spawn_purger(
         state.db.clone(),
         state.upload_dir.clone(),

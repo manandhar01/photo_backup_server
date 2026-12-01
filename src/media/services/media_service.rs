@@ -5,9 +5,10 @@ use crate::auth::services::AuthService;
 use crate::errors::app_error::AppError;
 use crate::media::{
     dtos::{
-        ExistingHashDto, MediaKind, MediaListPayloadDto, MediaListResponseDto, MediaListRow,
-        MediaTimelinePayloadDto, MediaTimelineResponseDto, OnThisDayResponseDto, OnThisDayYearDto,
-        PaginationMetadataDto, TimelineMonthDto,
+        BoundsDto, ExistingHashDto, MediaKind, MediaListPayloadDto, MediaListResponseDto,
+        MediaListRow, MediaTimelinePayloadDto, MediaTimelineResponseDto, OnThisDayResponseDto,
+        OnThisDayYearDto, PaginationMetadataDto, PlacePointDto, PlacesPayloadDto,
+        PlacesResponseDto, TimelineMonthDto,
     },
     models::MediaModel,
 };
@@ -27,6 +28,8 @@ pub struct MediaFilter {
     pub media_type: Option<i32>,
     /// ILIKE patterns that must all match the item's searchable text.
     pub patterns: Vec<String>,
+    /// Only items located inside this area.
+    pub bounds: Option<BoundsDto>,
 }
 
 impl MediaFilter {
@@ -34,7 +37,20 @@ impl MediaFilter {
         favorites: bool,
         media_type: Option<MediaKind>,
         q: Option<&str>,
+        bounds: Option<BoundsDto>,
     ) -> Result<Self, AppError> {
+        if let Some(b) = bounds {
+            let lat_ok = |v: f64| (-90.0..=90.0).contains(&v);
+            let lon_ok = |v: f64| (-180.0..=180.0).contains(&v);
+            if !(lat_ok(b.south) && lat_ok(b.north) && lon_ok(b.west) && lon_ok(b.east))
+                || b.south > b.north
+            {
+                return Err(AppError::BadRequest(
+                    "bounds must be south <= north in -90..90 and west, east in -180..180".into(),
+                ));
+            }
+        }
+
         let q = q.unwrap_or("").trim();
         if q.chars().count() > MAX_QUERY_CHARS {
             return Err(AppError::BadRequest(format!(
@@ -55,7 +71,21 @@ impl MediaFilter {
                     format!("%{escaped}%")
                 })
                 .collect(),
+            bounds,
         })
+    }
+
+    fn south(&self) -> Option<f64> {
+        self.bounds.map(|b| b.south)
+    }
+    fn west(&self) -> Option<f64> {
+        self.bounds.map(|b| b.west)
+    }
+    fn north(&self) -> Option<f64> {
+        self.bounds.map(|b| b.north)
+    }
+    fn east(&self) -> Option<f64> {
+        self.bounds.map(|b| b.east)
     }
 }
 
@@ -115,7 +145,12 @@ impl MediaService {
         album_id: Option<i32>,
     ) -> Result<MediaListResponseDto, AppError> {
         let (limit, offset) = Self::validate_page(payload.limit, payload.offset)?;
-        let filter = MediaFilter::new(payload.favorites, payload.media_type, payload.q.as_deref())?;
+        let filter = MediaFilter::new(
+            payload.favorites,
+            payload.media_type,
+            payload.q.as_deref(),
+            payload.bounds,
+        )?;
 
         let media = sqlx::query_as!(
             MediaListRow,
@@ -133,6 +168,10 @@ impl MediaService {
                      select 1 from unnest($8::text[]) p
                      where concat_ws(' ', coalesce(b.original_filename, a.filename), b.camera_make, b.camera_model)
                            not ilike p)
+                 and ($9::float8 is null or (
+                     b.latitude between $9 and $11::float8
+                     and case when $10::float8 <= $12::float8 then b.longitude between $10 and $12
+                              else b.longitude >= $10 or b.longitude <= $12 end))
                order by
                    case when $4 = 'uploaded' then a.created_at
                         else coalesce(b.taken_at at time zone 'UTC', a.created_at) end desc nulls last,
@@ -145,7 +184,11 @@ impl MediaService {
             filter.favorites,
             album_id,
             filter.media_type,
-            &filter.patterns
+            &filter.patterns,
+            filter.south(),
+            filter.west(),
+            filter.north(),
+            filter.east()
         )
         .fetch_all(pool)
         .await?;
@@ -161,12 +204,20 @@ impl MediaService {
                  and not exists (
                      select 1 from unnest($5::text[]) p
                      where concat_ws(' ', coalesce(b.original_filename, a.filename), b.camera_make, b.camera_model)
-                           not ilike p)"#,
+                           not ilike p)
+                 and ($6::float8 is null or (
+                     b.latitude between $6 and $8::float8
+                     and case when $7::float8 <= $9::float8 then b.longitude between $7 and $9
+                              else b.longitude >= $7 or b.longitude <= $9 end))"#,
             user_id,
             filter.favorites,
             album_id,
             filter.media_type,
-            &filter.patterns
+            &filter.patterns,
+            filter.south(),
+            filter.west(),
+            filter.north(),
+            filter.east()
         )
         .fetch_one(pool)
         .await?
@@ -197,7 +248,12 @@ impl MediaService {
         album_id: Option<i32>,
     ) -> Result<MediaTimelineResponseDto, AppError> {
         let tz = payload.tz.as_deref().unwrap_or("UTC");
-        let filter = MediaFilter::new(payload.favorites, payload.media_type, payload.q.as_deref())?;
+        let filter = MediaFilter::new(
+            payload.favorites,
+            payload.media_type,
+            payload.q.as_deref(),
+            payload.bounds,
+        )?;
 
         let known = sqlx::query_scalar!(
             r#"select exists(select 1 from pg_timezone_names where name = $1) as "known!""#,
@@ -233,6 +289,10 @@ impl MediaService {
                          select 1 from unnest($7::text[]) p
                          where concat_ws(' ', coalesce(b.original_filename, a.filename), b.camera_make, b.camera_model)
                                not ilike p)
+                     and ($8::float8 is null or (
+                         b.latitude between $8 and $10::float8
+                         and case when $9::float8 <= $11::float8 then b.longitude between $9 and $11
+                                  else b.longitude >= $9 or b.longitude <= $11 end))
                )
                select extract(year from local)::int as year,
                       extract(month from local)::int as month,
@@ -247,7 +307,11 @@ impl MediaService {
             album_id,
             tz,
             filter.media_type,
-            &filter.patterns
+            &filter.patterns,
+            filter.south(),
+            filter.west(),
+            filter.north(),
+            filter.east()
         )
         .fetch_all(pool)
         .await?;
@@ -263,6 +327,51 @@ impl MediaService {
                 })
                 .collect(),
         })
+    }
+
+    /// Every located item in the user's library (with the filters), newest
+    /// first, for plotting on a map.
+    pub async fn places(
+        pool: &sqlx::PgPool,
+        user_id: i32,
+        payload: PlacesPayloadDto,
+    ) -> Result<PlacesResponseDto, AppError> {
+        let filter = MediaFilter::new(
+            payload.favorites,
+            payload.media_type,
+            payload.q.as_deref(),
+            None,
+        )?;
+
+        let points = sqlx::query!(
+            r#"select a.id, b.latitude as "lat!", b.longitude as "lng!"
+               from media a
+               join media_metadata b on a.id = b.media_id and b.deleted_at is null
+               where a.deleted_at is null and a.trashed_at is null and a.user_id = $1
+                 and b.latitude is not null and b.longitude is not null
+                 and (not $2 or a.favorited_at is not null)
+                 and ($3::int is null or a.media_type = $3)
+                 and not exists (
+                     select 1 from unnest($4::text[]) p
+                     where concat_ws(' ', coalesce(b.original_filename, a.filename), b.camera_make, b.camera_model)
+                           not ilike p)
+               order by coalesce(b.taken_at at time zone 'UTC', a.created_at) desc nulls last, a.id desc"#,
+            user_id,
+            filter.favorites,
+            filter.media_type,
+            &filter.patterns
+        )
+        .fetch_all(pool)
+        .await?
+        .into_iter()
+        .map(|r| PlacePointDto {
+            id: r.id,
+            lat: r.lat,
+            lng: r.lng,
+        })
+        .collect();
+
+        Ok(PlacesResponseDto { points })
     }
 
     /// The user's live media taken on `date`'s day and month in earlier years.

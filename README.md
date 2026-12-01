@@ -48,6 +48,7 @@ PostgreSQL · jsonwebtoken · ffmpeg
 | `POST` | `/media` | Upload a chunk (multipart: `fileName`, `chunkNumber`, `totalChunks`, `chunk`, optional `uploadId`) |
 | `POST` | `/media/list` | List media with pagination |
 | `POST` | `/media/timeline` | The library's months, for jumping to a date: `{"sort"?, "favorites"?, "tz"?}` returns `{"months": [{"year", "month", "count", "offset"}]}` |
+| `POST` | `/media/places` | Every located item, newest first, for a map: `{"favorites"?, "media_type"?, "q"?}` returns `{"points": [{"id", "lat", "lng"}]}` |
 | `POST` | `/media/on-this-day` | Photos and videos taken on this day in earlier years: `{"date": "YYYY-MM-DD"}` (the client's today) returns `{"years": [{"year", "years_ago", "total", "items"}]}`, newest year first, at most 12 items per year |
 | `POST` | `/media/check-hashes` | Which files are already backed up: `{"hashes": [sha256…]}` (≤ 500, lowercase hex) returns `{"existing": [{"hash", "media_id"}]}` |
 | `GET` | `/media/{id}` | Media details and metadata |
@@ -81,7 +82,9 @@ media; anything else is `404`. `/media/list` takes `limit` (1–100, default 20)
 `"uploaded"` (newest uploads first), and `"favorites": true` to list only favourites,
 `"media_type": "photo"` or `"video"` to list only one kind, and `"q"` (up to 100 characters) to
 search: every word must appear, ignoring case, in the original file name or the camera make or
-model. `/media/timeline` and the album endpoints take the same filters. Media details
+model, and `"bounds": {"south", "west", "north", "east"}` (degrees) to list only items taken inside
+a map area (`west` greater than `east` crosses the 180th meridian). `/media/timeline` and the
+album endpoints take the same filters. Media details
 include `favorited_at` and the `albums` the item is in. Albums only show and count media in the
 library: trashed items reappear when restored, and an album's cover is the chosen item or else
 the most recently added one. Trashed media is left out of `/media/list` and
@@ -94,6 +97,11 @@ requesting that offset starts the list at that month. A month is taken from the 
 recorded (no time zone conversion), or else from the upload time in `tz`, an IANA zone name such
 as `"Asia/Kathmandu"` (default UTC; unknown zones are `400`). Items with no date at all form a
 month with `null` year and month.
+
+Locations come from a photo's EXIF GPS (JPEG, HEIC, …) or a video's ISO 6709 location tag (the
+`com.apple.quicktime.location.ISO6709` key iPhones write, or `location`). They are read at upload
+and appear as `latitude`/`longitude` in item metadata. Media stored before locations were read is
+read once by a background pass at startup.
 
 `/media/on-this-day` only uses capture dates (an upload date isn't a memory) and leaves out the
 trash. On 28 February in a year without a 29th, photos from 29 February are included. Items in the trash longer than `TRASH_RETENTION_DAYS` are deleted for good

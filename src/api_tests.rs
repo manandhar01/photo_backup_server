@@ -3187,3 +3187,306 @@ async fn on_this_day_lists_earlier_years(pool: PgPool) {
         assert!(res.status.is_client_error(), "{body}: {}", res.status);
     }
 }
+
+// ---------------------------------------------------------------- places
+
+/// Degrees as EXIF degrees/minutes/seconds rationals.
+fn dms(degrees: f64) -> exif::Value {
+    let d = degrees.abs();
+    let whole = d.trunc();
+    let minutes = ((d - whole) * 60.0).trunc();
+    let seconds = ((d - whole) * 60.0 - minutes) * 60.0;
+    exif::Value::Rational(vec![
+        (whole as u32, 1).into(),
+        (minutes as u32, 1).into(),
+        ((seconds * 10_000.0).round() as u32, 10_000).into(),
+    ])
+}
+
+/// A small JPEG whose EXIF puts it at `lat`, `lon` (and was taken in 2024).
+fn jpeg_at(lat: f64, lon: f64, seed: u8) -> Vec<u8> {
+    use exif::{Field, In, Tag, Value};
+
+    let img = image::RgbImage::from_fn(48, 32, |x, y| image::Rgb([seed, x as u8 * 5, y as u8 * 7]));
+    let mut jpeg = std::io::Cursor::new(Vec::new());
+    img.write_to(&mut jpeg, image::ImageFormat::Jpeg).unwrap();
+    let jpeg = jpeg.into_inner();
+
+    let field = |tag, value| Field {
+        tag,
+        ifd_num: In::PRIMARY,
+        value,
+    };
+    let fields = [
+        field(
+            Tag::GPSLatitudeRef,
+            Value::Ascii(vec![if lat < 0.0 {
+                b"S".to_vec()
+            } else {
+                b"N".to_vec()
+            }]),
+        ),
+        field(Tag::GPSLatitude, dms(lat)),
+        field(
+            Tag::GPSLongitudeRef,
+            Value::Ascii(vec![if lon < 0.0 {
+                b"W".to_vec()
+            } else {
+                b"E".to_vec()
+            }]),
+        ),
+        field(Tag::GPSLongitude, dms(lon)),
+        field(
+            Tag::DateTimeOriginal,
+            Value::Ascii(vec![b"2024:05:04 10:00:00".to_vec()]),
+        ),
+    ];
+    let mut writer = exif::experimental::Writer::new();
+    for f in &fields {
+        writer.push_field(f);
+    }
+    let mut tiff = std::io::Cursor::new(Vec::new());
+    writer.write(&mut tiff, false).unwrap();
+    let tiff = tiff.into_inner();
+
+    // APP1 "Exif" segment straight after the JPEG's SOI marker.
+    let mut out = jpeg[..2].to_vec();
+    out.extend_from_slice(&[0xFF, 0xE1]);
+    out.extend_from_slice(&((2 + 6 + tiff.len()) as u16).to_be_bytes());
+    out.extend_from_slice(b"Exif\0\0");
+    out.extend_from_slice(&tiff);
+    out.extend_from_slice(&jpeg[2..]);
+    out
+}
+
+/// Writes a GPS-tagged JPEG for turning into the HEIC fixture with sips.
+#[test]
+#[ignore]
+fn write_gps_jpeg_for_fixture() {
+    let path = std::env::var("GPS_JPEG_OUT").expect("GPS_JPEG_OUT");
+    std::fs::write(path, jpeg_at(48.8584, 2.2945, 90)).unwrap();
+}
+
+/// A short clip made by ffmpeg with `metadata` (e.g. a location tag).
+fn video_with_metadata(ext: &str, metadata: &[&str]) -> Vec<u8> {
+    let dir = tempfile::tempdir().unwrap();
+    let clip = dir.path().join(format!("clip.{ext}"));
+    let status = std::process::Command::new("ffmpeg")
+        .args(["-loglevel", "error", "-f", "lavfi"])
+        .args(["-i", "testsrc=size=160x120:rate=10", "-t", "1"])
+        .args(["-pix_fmt", "yuv420p"])
+        .args(metadata)
+        .arg(&clip)
+        .status()
+        .unwrap();
+    assert!(status.success());
+    std::fs::read(&clip).unwrap()
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn places_reads_locations_and_filters_by_area(pool: PgPool) {
+    let app = test_app(pool.clone());
+    let (alice, _) = app.user("alice").await;
+    let (bob, _) = app.user("bob").await;
+
+    let upload = |name: &'static str, data: Vec<u8>| {
+        let app = &app;
+        let alice = alice.clone();
+        async move {
+            app.upload_one(&alice, name, &data).await["media_id"]
+                .as_i64()
+                .unwrap()
+        }
+    };
+    let kathmandu = upload("kathmandu.jpg", jpeg_at(27.7172, 85.3240, 10)).await;
+    let sydney = upload("sydney.jpg", jpeg_at(-33.8568, 151.2153, 20)).await;
+    let nowhere = upload("nowhere.png", png_variant(30)).await;
+    let paris = upload(
+        "paris.heic",
+        std::fs::read("tests/fixtures/iphone_gps_paris.heic").unwrap(),
+    )
+    .await;
+    let videos = ffmpeg_available();
+    let (mut tokyo, mut london) = (None, None);
+    if videos {
+        // Android/ffmpeg style, and the key iPhones write.
+        tokyo = Some(
+            upload(
+                "tokyo.mp4",
+                video_with_metadata("mp4", &["-metadata", "location=+35.6586+139.7454/"]),
+            )
+            .await,
+        );
+        london = Some(
+            upload(
+                "london.mov",
+                video_with_metadata(
+                    "mov",
+                    &[
+                        "-movflags",
+                        "use_metadata_tags",
+                        "-metadata",
+                        "com.apple.quicktime.location.ISO6709=+51.5007-000.1246+010.000/",
+                    ],
+                ),
+            )
+            .await,
+        );
+    } else {
+        eprintln!("ffmpeg not found; skipping video locations");
+    }
+
+    let near = |a: f64, b: f64| (a - b).abs() < 1e-4;
+    let points = |token: String, body: Value| {
+        let app = &app;
+        async move {
+            let res = app
+                .json(Method::POST, "/media/places", &token, Some(body))
+                .await;
+            assert_eq!(res.status, StatusCode::OK, "{:?}", res.json());
+            res.json()["points"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|p| {
+                    (
+                        p["id"].as_i64().unwrap(),
+                        p["lat"].as_f64().unwrap(),
+                        p["lng"].as_f64().unwrap(),
+                    )
+                })
+                .collect::<Vec<_>>()
+        }
+    };
+
+    let all = points(alice.clone(), json!({})).await;
+    let at = |id: i64| all.iter().find(|p| p.0 == id).map(|p| (p.1, p.2));
+    let mut expected = vec![
+        (kathmandu, 27.7172, 85.3240),
+        (sydney, -33.8568, 151.2153),
+        (paris, 48.8584, 2.2945),
+    ];
+    if let (Some(t), Some(l)) = (tokyo, london) {
+        expected.push((t, 35.6586, 139.7454));
+        expected.push((l, 51.5007, -0.1246));
+    }
+    assert_eq!(all.len(), expected.len(), "{all:?}");
+    for (id, lat, lng) in expected {
+        let (got_lat, got_lng) = at(id).unwrap_or_else(|| panic!("{id} missing: {all:?}"));
+        assert!(
+            near(got_lat, lat) && near(got_lng, lng),
+            "{id}: {got_lat},{got_lng}"
+        );
+    }
+    assert!(at(nowhere).is_none());
+    assert!(points(bob.clone(), json!({})).await.is_empty());
+    assert_eq!(
+        points(alice.clone(), json!({ "q": "sydney" })).await.len(),
+        1
+    );
+
+    // Details carry the location.
+    let detail = app
+        .request(
+            Method::GET,
+            &format!("/media/{paris}"),
+            Some(&alice),
+            None,
+            &[],
+        )
+        .await
+        .json();
+    assert!(near(
+        detail["metadata"]["latitude"].as_f64().unwrap(),
+        48.8584
+    ));
+    assert!(detail["metadata"].get("location_checked_at").is_none());
+
+    // The list (and its total) narrowed to a map area.
+    let in_area = |bounds: Value| {
+        let app = &app;
+        let alice = alice.clone();
+        async move {
+            let res = app
+                .json(
+                    Method::POST,
+                    "/media/list",
+                    &alice,
+                    Some(json!({ "bounds": bounds })),
+                )
+                .await;
+            assert_eq!(res.status, StatusCode::OK, "{:?}", res.json());
+            let body = res.json();
+            let mut ids = TestApp::ids(&body);
+            ids.sort();
+            assert_eq!(
+                body["pagination"]["total"].as_i64().unwrap(),
+                ids.len() as i64
+            );
+            ids
+        }
+    };
+    assert_eq!(
+        in_area(json!({ "south": 20, "west": 80, "north": 30, "east": 90 })).await,
+        vec![kathmandu]
+    );
+    // Across the 180th meridian: 150°E eastwards to 170°W takes in Sydney
+    // (151°E) but not Tokyo (139°E).
+    assert_eq!(
+        in_area(json!({ "south": -60, "west": 150, "north": 60, "east": -170 })).await,
+        vec![sydney]
+    );
+    assert!(
+        in_area(json!({ "south": -1, "west": -1, "north": 1, "east": 1 }))
+            .await
+            .is_empty()
+    );
+    let timeline = app
+        .json(
+            Method::POST,
+            "/media/timeline",
+            &alice,
+            Some(json!({ "bounds": { "south": 20, "west": 80, "north": 30, "east": 90 } })),
+        )
+        .await
+        .json();
+    assert_eq!(timeline["months"][0]["count"], 1);
+
+    for bounds in [
+        json!({ "south": 10, "west": 0, "north": 5, "east": 10 }),
+        json!({ "south": -95, "west": 0, "north": 5, "east": 10 }),
+        json!({ "south": 0, "west": 0, "north": 5, "east": 190 }),
+        json!({ "south": 0, "west": 0 }),
+    ] {
+        let res = app
+            .json(
+                Method::POST,
+                "/media/list",
+                &alice,
+                Some(json!({ "bounds": bounds })),
+            )
+            .await;
+        assert!(res.status.is_client_error(), "{bounds}: {}", res.status);
+    }
+
+    // Media from before locations were read gets them from the backfill.
+    sqlx::query(
+        "update media_metadata set latitude = null, longitude = null, location_checked_at = null",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert!(points(alice.clone(), json!({})).await.is_empty());
+    let checked = crate::media::services::LocationService::backfill(&pool)
+        .await
+        .unwrap();
+    assert_eq!(checked, if videos { 6 } else { 4 });
+    assert_eq!(points(alice.clone(), json!({})).await.len(), all.len());
+    assert_eq!(
+        crate::media::services::LocationService::backfill(&pool)
+            .await
+            .unwrap(),
+        0,
+        "checked rows are not read again"
+    );
+}
