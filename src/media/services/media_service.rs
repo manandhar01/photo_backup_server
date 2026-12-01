@@ -593,4 +593,30 @@ impl MediaService {
             })
             .collect())
     }
+
+    /// Which of `hashes` the user removed: they have no live copy (any
+    /// state of repair), but at least one in the trash or deleted for good.
+    pub async fn find_removed_hashes(
+        pool: &sqlx::PgPool,
+        user_id: i32,
+        hashes: &[String],
+    ) -> Result<Vec<String>, sqlx::Error> {
+        sqlx::query_scalar!(
+            r#"select distinct mm.hash as "hash!"
+               from media m
+               join media_metadata mm on mm.media_id = m.id
+               where m.user_id = $1 and mm.hash = any($2)
+                 and (m.deleted_at is not null or m.trashed_at is not null)
+                 and not exists (
+                     select 1 from media l
+                     join media_metadata lm on lm.media_id = l.id and lm.deleted_at is null
+                     where l.user_id = $1 and l.deleted_at is null and l.trashed_at is null
+                       and lm.hash = mm.hash)
+               order by 1"#,
+            user_id,
+            hashes
+        )
+        .fetch_all(pool)
+        .await
+    }
 }
