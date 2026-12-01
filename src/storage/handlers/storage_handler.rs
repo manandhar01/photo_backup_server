@@ -98,10 +98,12 @@ async fn backup_status(state: &AppState) -> Result<BackupStatusDto, AppError> {
 }
 
 /// Starts a backup in the background: 202, 409 if one is running, or 400
-/// if backups aren't set up.
+/// if backups aren't set up. Admin only (403): it copies everyone's files.
 pub async fn start_backup(
     State(state): State<Arc<AppState>>,
+    Extension(user): Extension<UserModel>,
 ) -> Result<(StatusCode, Json<StartBackupResponseDto>), AppError> {
+    state.ensure_admin(&user)?;
     let Some(config) = state.backup.clone() else {
         return Err(AppError::BadRequest(
             "Backups aren't set up on this server (BACKUP_DIR is not set)".into(),
@@ -119,10 +121,12 @@ pub async fn start_backup(
 
 /// Starts a full integrity scan in the background: 202, or 409 if one is
 /// already running. Scans cover every user's files; each user only sees
-/// their own results.
+/// their own results. Admin only (403): a scan re-reads the whole disk.
 pub async fn start_integrity_scan(
     State(state): State<Arc<AppState>>,
+    Extension(user): Extension<UserModel>,
 ) -> Result<(StatusCode, Json<StartScanResponseDto>), AppError> {
+    state.ensure_admin(&user)?;
     let scan_id = IntegrityService::spawn_scan(state.db.clone(), state.upload_dir.clone()).await?;
 
     Ok((StatusCode::ACCEPTED, Json(StartScanResponseDto { scan_id })))
