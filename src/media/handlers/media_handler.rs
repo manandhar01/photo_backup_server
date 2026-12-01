@@ -14,7 +14,8 @@ use crate::media::{
     dtos::{
         CheckHashesPayloadDto, CheckHashesResponseDto, EmptyTrashResponseDto,
         MediaDetailResponseDto, MediaDownloadPayloadDto, MediaListPayloadDto, MediaListResponseDto,
-        TrashListPayloadDto, TrashListResponseDto, UploadResponseDto, MAX_HASHES_PER_REQUEST,
+        MediaTimelinePayloadDto, MediaTimelineResponseDto, TrashListPayloadDto,
+        TrashListResponseDto, UploadResponseDto, MAX_HASHES_PER_REQUEST,
     },
     enums::media_type_enum::MediaTypeEnum,
     models::{MediaMetadataModel, MediaModel},
@@ -179,6 +180,17 @@ pub async fn get_media_list(
 ) -> Result<Json<MediaListResponseDto>, AppError> {
     Ok(Json(
         MediaService::media_list(&state.db, user.id, payload, None).await?,
+    ))
+}
+
+/// The library's months with counts and list offsets, for jumping to a date.
+pub async fn get_media_timeline(
+    State(state): State<Arc<AppState>>,
+    Extension(user): Extension<UserModel>,
+    Json(payload): Json<MediaTimelinePayloadDto>,
+) -> Result<Json<MediaTimelineResponseDto>, AppError> {
+    Ok(Json(
+        MediaService::media_timeline(&state.db, user.id, payload, None).await?,
     ))
 }
 

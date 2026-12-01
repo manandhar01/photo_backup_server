@@ -15,7 +15,10 @@ use crate::album::{
 use crate::app::AppState;
 use crate::errors::app_error::AppError;
 use crate::media::{
-    dtos::{MediaListPayloadDto, MediaListResponseDto},
+    dtos::{
+        MediaListPayloadDto, MediaListResponseDto, MediaTimelinePayloadDto,
+        MediaTimelineResponseDto,
+    },
     services::MediaService,
 };
 use crate::user::models::UserModel;
@@ -84,6 +87,20 @@ pub async fn get_album_media(
 
     Ok(Json(
         MediaService::media_list(&state.db, user.id, payload, Some(id)).await?,
+    ))
+}
+
+/// The album's months, like /media/timeline.
+pub async fn get_album_timeline(
+    State(state): State<Arc<AppState>>,
+    Extension(user): Extension<UserModel>,
+    Path(id): Path<i32>,
+    Json(payload): Json<MediaTimelinePayloadDto>,
+) -> Result<Json<MediaTimelineResponseDto>, AppError> {
+    AlbumService::get(&state.db, user.id, id).await?;
+
+    Ok(Json(
+        MediaService::media_timeline(&state.db, user.id, payload, Some(id)).await?,
     ))
 }
 

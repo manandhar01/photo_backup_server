@@ -5,7 +5,7 @@ use crate::errors::app_error::AppError;
 use crate::media::{
     dtos::{
         ExistingHashDto, MediaListPayloadDto, MediaListResponseDto, MediaListRow,
-        PaginationMetadataDto,
+        MediaTimelinePayloadDto, MediaTimelineResponseDto, PaginationMetadataDto, TimelineMonthDto,
     },
     models::MediaModel,
 };
@@ -118,6 +118,81 @@ impl MediaService {
                 offset,
                 total,
             },
+        })
+    }
+
+    /// The months of the user's library (or one album), newest first, each with
+    /// how many items it has and where its first item is in `media_list` with
+    /// the same sort and filters, so a client can jump straight to it.
+    ///
+    /// Months are bucketed the way the web client groups them: `taken_at` as
+    /// stored (wall-clock time, no zone), otherwise the upload time in `tz`.
+    /// Because the list orders `taken_at` as UTC, a month can interleave with
+    /// its neighbours at the edges; `offset` is still its first item.
+    pub async fn media_timeline(
+        pool: &sqlx::PgPool,
+        user_id: i32,
+        payload: MediaTimelinePayloadDto,
+        album_id: Option<i32>,
+    ) -> Result<MediaTimelineResponseDto, AppError> {
+        let tz = payload.tz.as_deref().unwrap_or("UTC");
+
+        let known = sqlx::query_scalar!(
+            r#"select exists(select 1 from pg_timezone_names where name = $1) as "known!""#,
+            tz
+        )
+        .fetch_one(pool)
+        .await?;
+        if !known {
+            return Err(AppError::BadRequest(format!(
+                "Unknown time zone: {}",
+                tz.chars().take(64).collect::<String>()
+            )));
+        }
+
+        // The window's order must stay identical to media_list's.
+        let rows = sqlx::query!(
+            r#"with ordered as (
+                   select
+                       row_number() over (order by
+                           case when $2 = 'uploaded' then a.created_at
+                                else coalesce(b.taken_at at time zone 'UTC', a.created_at) end desc nulls last,
+                           a.id desc) - 1 as pos,
+                       case when $2 = 'uploaded' then a.created_at at time zone $5
+                            else coalesce(b.taken_at, a.created_at at time zone $5) end as local
+                   from media a
+                   left join media_metadata b on a.id = b.media_id and b.deleted_at is null
+                   where a.deleted_at is null and a.trashed_at is null and a.user_id = $1
+                     and (not $3 or a.favorited_at is not null)
+                     and ($4::int is null or exists (
+                         select 1 from album_media am where am.album_id = $4 and am.media_id = a.id))
+               )
+               select extract(year from local)::int as year,
+                      extract(month from local)::int as month,
+                      count(*) as "count!",
+                      min(pos) as "offset!"
+               from ordered
+               group by 1, 2
+               order by 4"#,
+            user_id,
+            payload.sort.as_str(),
+            payload.favorites,
+            album_id,
+            tz
+        )
+        .fetch_all(pool)
+        .await?;
+
+        Ok(MediaTimelineResponseDto {
+            months: rows
+                .into_iter()
+                .map(|r| TimelineMonthDto {
+                    year: r.year,
+                    month: r.month,
+                    count: r.count,
+                    offset: r.offset,
+                })
+                .collect(),
         })
     }
 
