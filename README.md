@@ -222,7 +222,7 @@ Uploaded files are stored under `UPLOAD_DIR` (default `./uploads`).
 | `DATABASE_URL` | — | Postgres connection string (also needed at compile time for SQLx macros) |
 | `JWT_SECRET` | — | Signing secret for tokens |
 | `JWT_VALIDITY` | `3600` | Access token lifetime, seconds |
-| `JWT_REFRESH_VALIDITY` | `172800` | Refresh token lifetime, seconds |
+| `JWT_REFRESH_VALIDITY` | `7776000` | Refresh token lifetime, seconds (90 days). Every refresh issues a new token, so this is how long a device, e.g. a phone backing up in the background, can go without connecting before signing in again |
 | `UPLOAD_DIR` | `./uploads` | Storage root for uploads and thumbnails |
 | `MAX_CHUNK_BYTES` | `16777216` | Max size of one upload chunk |
 | `UPLOAD_TEMP_TTL_HOURS` | `24` | Unfinished uploads with no new chunks for this long are deleted (checked hourly) |
