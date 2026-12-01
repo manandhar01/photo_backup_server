@@ -12,19 +12,20 @@ use crate::app::AppState;
 use crate::errors::app_error::AppError;
 use crate::media::{
     dtos::{
-        CheckHashesPayloadDto, CheckHashesResponseDto, DismissSimilarPayloadDto,
-        EmptyTrashResponseDto, MediaDetailResponseDto, MediaDownloadPayloadDto,
-        MediaListPayloadDto, MediaListResponseDto, MediaTimelinePayloadDto,
-        MediaTimelineResponseDto, OnThisDayPayloadDto, OnThisDayResponseDto, PlacesPayloadDto,
-        PlacesResponseDto, RotatePayloadDto, RotateResponseDto, SimilarPayloadDto,
-        SimilarResponseDto, TrashListPayloadDto, TrashListResponseDto, UploadResponseDto,
-        ZipPayloadDto, ZipPreparedDto, MAX_HASHES_PER_REQUEST,
+        CheckHashesPayloadDto, CheckHashesResponseDto, DeviceDetailsPayloadDto,
+        DeviceDetailsResponseDto, DismissSimilarPayloadDto, EmptyTrashResponseDto,
+        MediaDetailResponseDto, MediaDownloadPayloadDto, MediaListPayloadDto, MediaListResponseDto,
+        MediaTimelinePayloadDto, MediaTimelineResponseDto, OnThisDayPayloadDto,
+        OnThisDayResponseDto, PlacesPayloadDto, PlacesResponseDto, RotatePayloadDto,
+        RotateResponseDto, SimilarPayloadDto, SimilarResponseDto, TrashListPayloadDto,
+        TrashListResponseDto, UploadResponseDto, ZipPayloadDto, ZipPreparedDto,
+        MAX_HASHES_PER_REQUEST,
     },
     enums::media_type_enum::MediaTypeEnum,
     models::{MediaMetadataModel, MediaModel},
     services::{
-        DownloadService, FileService, MediaMetadataService, MediaService, PhotoService,
-        SimilarService, ThumbnailService, TrashService, UploadService, ZipService,
+        DeviceDetailsService, DownloadService, FileService, MediaMetadataService, MediaService,
+        PhotoService, SimilarService, ThumbnailService, TrashService, UploadService, ZipService,
         PLAYBACK_CONVERTED,
     },
 };
@@ -447,6 +448,21 @@ pub async fn empty_trash(
     let deleted = TrashService::empty(&state.db, &state.upload_dir, &user).await?;
 
     Ok(Json(EmptyTrashResponseDto { deleted }))
+}
+
+/// Details from the phone's library for media it backed up: when it was
+/// taken, what kind it is, whether it is a favourite.
+pub async fn post_device_details(
+    State(state): State<Arc<AppState>>,
+    Extension(user): Extension<UserModel>,
+    Json(payload): Json<DeviceDetailsPayloadDto>,
+) -> Result<Json<DeviceDetailsResponseDto>, AppError> {
+    let (updated, requeued) =
+        DeviceDetailsService::apply(&state.db, user.id, &payload.items).await?;
+    if requeued {
+        state.dates.wake();
+    }
+    Ok(Json(DeviceDetailsResponseDto { updated }))
 }
 
 /// Tells a client which files (by SHA-256) are already backed up, so it can

@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use crate::media::dtos::{BoundsDto, MediaKind, MediaSort};
+use crate::media::dtos::{BoundsDto, MediaKind, MediaSort, ScreenshotFilter};
 
 #[derive(Deserialize)]
 pub struct MediaTimelinePayloadDto {
@@ -13,6 +13,7 @@ pub struct MediaTimelinePayloadDto {
     /// Same as /media/list's `q`.
     pub q: Option<String>,
     pub bounds: Option<BoundsDto>,
+    pub screenshots: Option<ScreenshotFilter>,
     /// IANA time zone (e.g. "Asia/Kathmandu") that upload times are bucketed
     /// in, to match how the client groups them. Defaults to UTC.
     pub tz: Option<String>,

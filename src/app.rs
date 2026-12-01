@@ -18,8 +18,8 @@ use crate::device::routes::device_routes;
 use crate::errors::app_error::AppError;
 use crate::media::routes::media_routes;
 use crate::media::services::{
-    CleanupService, LocationService, PlaybackQueue, PlaybackService, SimilarService,
-    ThumbnailService, TrashService,
+    CaptureDateService, CleanupService, DateQueue, LocationService, PlaybackQueue, PlaybackService,
+    SimilarService, ThumbnailService, TrashService,
 };
 use crate::storage::{routes::storage_routes, services::IntegrityService};
 use crate::test::routes::test_routes;
@@ -39,6 +39,8 @@ pub struct AppState {
     pub backup: Option<BackupConfig>,
     /// Wakes the background video converter (see PlaybackService).
     pub playback: PlaybackQueue,
+    /// Wakes the capture date worker (see CaptureDateService).
+    pub dates: DateQueue,
     /// Lowercase emails of admin accounts (ADMIN_EMAILS).
     pub admin_emails: Vec<String>,
 }
@@ -82,6 +84,7 @@ pub async fn create_app() -> Router {
         integrity_scan_interval: get_integrity_scan_interval(),
         backup: get_backup_config(),
         playback: PlaybackQueue::default(),
+        dates: DateQueue::default(),
         admin_emails: get_admin_emails(),
     });
     if state.admin_emails.is_empty() {
@@ -105,6 +108,7 @@ pub async fn create_app() -> Router {
     CleanupService::spawn_upload_temp_sweeper(state.upload_dir.clone(), get_upload_temp_ttl());
     ThumbnailService::spawn_upgrade(state.db.clone(), state.upload_dir.clone());
     LocationService::spawn_backfill(state.db.clone());
+    CaptureDateService::spawn_worker(state.db.clone(), state.dates.clone());
     SimilarService::spawn_backfill(state.db.clone(), state.upload_dir.clone());
     if get_video_conversion_enabled() {
         PlaybackService::spawn_worker(

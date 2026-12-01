@@ -40,6 +40,14 @@ impl MediaKind {
     }
 }
 
+/// Screenshots and screen recordings: hidden, or the only items shown.
+#[derive(Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum ScreenshotFilter {
+    Hide,
+    Only,
+}
+
 /// A map area: items whose location falls inside it. `west` greater than
 /// `east` means the area crosses the 180th meridian.
 #[derive(Deserialize, Debug, Clone, Copy)]
@@ -70,4 +78,5 @@ pub struct MediaListPayloadDto {
     pub q: Option<String>,
     /// Only items taken inside this area.
     pub bounds: Option<BoundsDto>,
+    pub screenshots: Option<ScreenshotFilter>,
 }

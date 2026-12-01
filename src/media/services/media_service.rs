@@ -9,7 +9,7 @@ use crate::media::{
         BoundsDto, ExistingHashDto, MediaKind, MediaListPayloadDto, MediaListResponseDto,
         MediaListRow, MediaTimelinePayloadDto, MediaTimelineResponseDto, OnThisDayResponseDto,
         OnThisDayYearDto, PaginationMetadataDto, PlacePointDto, PlacesPayloadDto,
-        PlacesResponseDto, TimelineMonthDto,
+        PlacesResponseDto, ScreenshotFilter, TimelineMonthDto,
     },
     models::MediaModel,
 };
@@ -31,6 +31,8 @@ pub struct MediaFilter {
     pub patterns: Vec<String>,
     /// Only items located inside this area.
     pub bounds: Option<BoundsDto>,
+    /// `Some(true)`: only screenshots and screen recordings; `Some(false)`: none.
+    pub screenshots: Option<bool>,
 }
 
 impl MediaFilter {
@@ -39,6 +41,7 @@ impl MediaFilter {
         media_type: Option<MediaKind>,
         q: Option<&str>,
         bounds: Option<BoundsDto>,
+        screenshots: Option<ScreenshotFilter>,
     ) -> Result<Self, AppError> {
         if let Some(b) = bounds {
             let lat_ok = |v: f64| (-90.0..=90.0).contains(&v);
@@ -73,6 +76,7 @@ impl MediaFilter {
                 })
                 .collect(),
             bounds,
+            screenshots: screenshots.map(|s| s == ScreenshotFilter::Only),
         })
     }
 
@@ -151,12 +155,12 @@ impl MediaService {
             payload.media_type,
             payload.q.as_deref(),
             payload.bounds,
+            payload.screenshots,
         )?;
 
         let media = sqlx::query_as!(
             MediaListRow,
-            // taken_at is stored without a time zone (EXIF has none), so it is read as UTC
-            // to give a stable order regardless of the session's time zone.
+            // Newest first by when it was taken; the upload time stands in when unknown.
             r#"select a.*, to_jsonb(b) as media_metadata
                from media a
                left join media_metadata b on a.id = b.media_id and b.deleted_at is null
@@ -170,13 +174,15 @@ impl MediaService {
                      select 1 from unnest($8::text[]) p
                      where concat_ws(' ', coalesce(b.original_filename, a.filename), b.camera_make, b.camera_model)
                            not ilike p)
+                 and ($13::bool is null
+                      or (coalesce(b.subtypes, '{}') && array['screenshot', 'screen_recording']) = $13)
                  and ($9::float8 is null or (
                      b.latitude between $9 and $11::float8
                      and case when $10::float8 <= $12::float8 then b.longitude between $10 and $12
                               else b.longitude >= $10 or b.longitude <= $12 end))
                order by
                    case when $4 = 'uploaded' then a.created_at
-                        else coalesce(b.taken_at at time zone 'UTC', a.created_at) end desc nulls last,
+                        else coalesce(b.taken_at, a.created_at) end desc nulls last,
                    a.id desc
                limit $2 offset $3"#,
             user_id,
@@ -190,7 +196,8 @@ impl MediaService {
             filter.south(),
             filter.west(),
             filter.north(),
-            filter.east()
+            filter.east(),
+            filter.screenshots
         )
         .fetch_all(pool)
         .await?;
@@ -208,6 +215,8 @@ impl MediaService {
                      select 1 from unnest($5::text[]) p
                      where concat_ws(' ', coalesce(b.original_filename, a.filename), b.camera_make, b.camera_model)
                            not ilike p)
+                 and ($10::bool is null
+                      or (coalesce(b.subtypes, '{}') && array['screenshot', 'screen_recording']) = $10)
                  and ($6::float8 is null or (
                      b.latitude between $6 and $8::float8
                      and case when $7::float8 <= $9::float8 then b.longitude between $7 and $9
@@ -220,7 +229,8 @@ impl MediaService {
             filter.south(),
             filter.west(),
             filter.north(),
-            filter.east()
+            filter.east(),
+            filter.screenshots
         )
         .fetch_one(pool)
         .await?
@@ -240,10 +250,11 @@ impl MediaService {
     /// how many items it has and where its first item is in `media_list` with
     /// the same sort and filters, so a client can jump straight to it.
     ///
-    /// Months are bucketed the way the web client groups them: `taken_at` as
-    /// stored (wall-clock time, no zone), otherwise the upload time in `tz`.
-    /// Because the list orders `taken_at` as UTC, a month can interleave with
-    /// its neighbours at the edges; `offset` is still its first item.
+    /// Months are bucketed the way the web client groups them: by the clock
+    /// time where it was taken (`taken_at_local`), otherwise the upload time
+    /// in `tz`. The list is ordered by the moment, so around midnight on a
+    /// month's edge items from different time zones can interleave with a
+    /// neighbouring month; `offset` is still its first item.
     pub async fn media_timeline(
         pool: &sqlx::PgPool,
         user_id: i32,
@@ -256,6 +267,7 @@ impl MediaService {
             payload.media_type,
             payload.q.as_deref(),
             payload.bounds,
+            payload.screenshots,
         )?;
 
         let known = sqlx::query_scalar!(
@@ -277,10 +289,10 @@ impl MediaService {
                    select
                        row_number() over (order by
                            case when $2 = 'uploaded' then a.created_at
-                                else coalesce(b.taken_at at time zone 'UTC', a.created_at) end desc nulls last,
+                                else coalesce(b.taken_at, a.created_at) end desc nulls last,
                            a.id desc) - 1 as pos,
                        case when $2 = 'uploaded' then a.created_at at time zone $5
-                            else coalesce(b.taken_at, a.created_at at time zone $5) end as local
+                            else coalesce(b.taken_at_local, a.created_at at time zone $5) end as local
                    from media a
                    left join media_metadata b on a.id = b.media_id and b.deleted_at is null
                    where a.deleted_at is null and a.trashed_at is null and a.user_id = $1
@@ -293,6 +305,8 @@ impl MediaService {
                          select 1 from unnest($7::text[]) p
                          where concat_ws(' ', coalesce(b.original_filename, a.filename), b.camera_make, b.camera_model)
                                not ilike p)
+                     and ($12::bool is null
+                          or (coalesce(b.subtypes, '{}') && array['screenshot', 'screen_recording']) = $12)
                      and ($8::float8 is null or (
                          b.latitude between $8 and $10::float8
                          and case when $9::float8 <= $11::float8 then b.longitude between $9 and $11
@@ -315,7 +329,8 @@ impl MediaService {
             filter.south(),
             filter.west(),
             filter.north(),
-            filter.east()
+            filter.east(),
+            filter.screenshots
         )
         .fetch_all(pool)
         .await?;
@@ -345,6 +360,7 @@ impl MediaService {
             payload.media_type,
             payload.q.as_deref(),
             None,
+            payload.screenshots,
         )?;
 
         let points = sqlx::query!(
@@ -360,11 +376,14 @@ impl MediaService {
                      select 1 from unnest($4::text[]) p
                      where concat_ws(' ', coalesce(b.original_filename, a.filename), b.camera_make, b.camera_model)
                            not ilike p)
-               order by coalesce(b.taken_at at time zone 'UTC', a.created_at) desc nulls last, a.id desc"#,
+                 and ($5::bool is null
+                      or (coalesce(b.subtypes, '{}') && array['screenshot', 'screen_recording']) = $5)
+               order by coalesce(b.taken_at, a.created_at) desc nulls last, a.id desc"#,
             user_id,
             filter.favorites,
             filter.media_type,
-            &filter.patterns
+            &filter.patterns,
+            filter.screenshots
         )
         .fetch_all(pool)
         .await?
@@ -423,21 +442,21 @@ impl MediaService {
         let picks = sqlx::query!(
             r#"select id as "id!", year as "year!", year_total as "year_total!" from (
                    select a.id,
-                          extract(year from b.taken_at)::int as year,
+                          extract(year from b.taken_at_local)::int as year,
                           row_number() over w as rn,
-                          count(*) over (partition by extract(year from b.taken_at)) as year_total
+                          count(*) over (partition by extract(year from b.taken_at_local)) as year_total
                    from media a
                    join media_metadata b on a.id = b.media_id and b.deleted_at is null
                    where a.deleted_at is null and a.trashed_at is null and a.user_id = $1
                  and a.live_photo_id is null
-                     and b.taken_at is not null
-                     and extract(year from b.taken_at)::int < $2::int
-                     and ((extract(month from b.taken_at)::int = $3::int
-                           and extract(day from b.taken_at)::int = $4::int)
-                          or ($5 and extract(month from b.taken_at) = 2
-                                 and extract(day from b.taken_at) = 29))
-                   window w as (partition by extract(year from b.taken_at)
-                                order by b.taken_at, a.id)
+                     and b.taken_at_local is not null
+                     and extract(year from b.taken_at_local)::int < $2::int
+                     and ((extract(month from b.taken_at_local)::int = $3::int
+                           and extract(day from b.taken_at_local)::int = $4::int)
+                          or ($5 and extract(month from b.taken_at_local) = 2
+                                 and extract(day from b.taken_at_local) = 29))
+                   window w as (partition by extract(year from b.taken_at_local)
+                                order by b.taken_at_local, a.id)
                ) t
                where rn <= $6
                order by year desc, rn"#,

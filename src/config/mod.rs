@@ -162,6 +162,20 @@ pub fn get_frontend_origins() -> Vec<String> {
         .collect()
 }
 
+/// The time zone for clock times recorded without one (most photos'
+/// EXIF dates, dates in filenames). `DEFAULT_TIMEZONE`, an IANA name such
+/// as "Asia/Kathmandu"; UTC if unset or unknown.
+pub fn get_default_timezone() -> chrono_tz::Tz {
+    static TZ: std::sync::OnceLock<chrono_tz::Tz> = std::sync::OnceLock::new();
+    *TZ.get_or_init(|| match env::var("DEFAULT_TIMEZONE") {
+        Ok(name) if !name.trim().is_empty() => name.trim().parse().unwrap_or_else(|_| {
+            tracing::warn!("Unknown DEFAULT_TIMEZONE {name:?}; using UTC");
+            chrono_tz::UTC
+        }),
+        _ => chrono_tz::UTC,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

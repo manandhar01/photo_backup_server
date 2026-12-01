@@ -1,5 +1,5 @@
-use chrono::{DateTime, NaiveDateTime};
-use exif::{Reader, Tag};
+use chrono::{DateTime, FixedOffset, NaiveDateTime};
+use exif::{Exif, Field, In, Reader, Tag, Value};
 use image::{
     codecs::jpeg::JpegEncoder, imageops::FilterType, metadata::Orientation, DynamicImage,
     ImageDecoder, ImageReader, ImageResult,
@@ -15,7 +15,10 @@ use std::{
 use crate::errors::app_error::AppError;
 use crate::media::{
     models::MediaMetadataModel,
-    services::{LivePhotoService, LocationService, ThumbnailService, VideoService, THUMBNAIL_SIZE},
+    services::{
+        FileDates, LivePhotoService, LocationService, ThumbnailService, VideoService,
+        THUMBNAIL_SIZE,
+    },
 };
 
 /// Longest edge of a generated preview.
@@ -33,11 +36,16 @@ fn aspect_matches(w: u32, h: u32, exp_w: u32, exp_h: u32) -> bool {
 pub struct PhotoService {}
 
 impl PhotoService {
-    pub fn extract_photo_metadata(path: &str, metadata: &mut MediaMetadataModel) {
+    /// Fills in what the file says about itself and returns its date clues.
+    pub fn extract_photo_metadata(path: &str, metadata: &mut MediaMetadataModel) -> FileDates {
         let file = match File::open(path) {
             Ok(file) => file,
-            Err(e) => return tracing::warn!("Failed to open {path}: {e}"),
+            Err(e) => {
+                tracing::warn!("Failed to open {path}: {e}");
+                return FileDates::default();
+            }
         };
+        let mut dates = FileDates::default();
 
         let mut bufreader = std::io::BufReader::new(file);
 
@@ -102,21 +110,44 @@ impl PhotoService {
                                     LivePhotoService::content_identifier_from_makernote(note);
                             }
                         }
-                        Tag::DateTimeOriginal | Tag::DateTime => {
-                            let dt_str = field.display_value().to_string();
-
-                            if let Some(datetime) = Self::parse_exif_datetime(&dt_str) {
-                                metadata.taken_at = Some(datetime);
-                            }
-                        }
                         _ => {}
                     }
                 }
+                (dates.exif_local, dates.exif_offset) = Self::exif_date(&exif);
+                metadata.iso = exif
+                    .get_field(Tag::PhotographicSensitivity, In::PRIMARY)
+                    .and_then(|f| f.value.get_uint(0))
+                    .and_then(|v| i32::try_from(v).ok())
+                    .filter(|v| *v > 0);
+                metadata.exposure_time = exif
+                    .get_field(Tag::ExposureTime, In::PRIMARY)
+                    .map(|f| f.display_value().with_unit(&exif).to_string());
+                metadata.lens_model = exif
+                    .get_field(Tag::LensModel, In::PRIMARY)
+                    .and_then(ascii_text);
             }
             Err(e) => {
                 tracing::debug!("Photo metadata: {e}");
             }
         }
+        dates
+    }
+
+    /// The camera's clock time and, when recorded, its time zone. The
+    /// original date wins; `DateTime` is really "last edited", so it's last.
+    fn exif_date(exif: &Exif) -> (Option<NaiveDateTime>, Option<FixedOffset>) {
+        let text = |tag| exif.get_field(tag, In::PRIMARY).and_then(ascii_text);
+        [
+            (Tag::DateTimeOriginal, Tag::OffsetTimeOriginal),
+            (Tag::DateTimeDigitized, Tag::OffsetTimeDigitized),
+            (Tag::DateTime, Tag::OffsetTime),
+        ]
+        .into_iter()
+        .find_map(|(date, offset)| {
+            let local = Self::parse_exif_datetime(&text(date)?)?;
+            Some((Some(local), text(offset).as_deref().and_then(parse_offset)))
+        })
+        .unwrap_or_default()
     }
 
     /// Decodes and resizes on a blocking thread; returns the thumbnail path.
@@ -293,6 +324,36 @@ impl PhotoService {
     }
 }
 
+/// An ASCII tag's text, without padding.
+fn ascii_text(field: &Field) -> Option<String> {
+    match &field.value {
+        Value::Ascii(parts) => parts
+            .first()
+            .map(|b| {
+                String::from_utf8_lossy(b)
+                    .trim_matches(['\0', ' '])
+                    .to_string()
+            })
+            .filter(|s| !s.is_empty()),
+        _ => None,
+    }
+}
+
+/// An EXIF time zone such as "+05:45" or "-03:00".
+fn parse_offset(text: &str) -> Option<FixedOffset> {
+    let (sign, rest) = match text.as_bytes().first()? {
+        b'+' => (1, &text[1..]),
+        b'-' => (-1, &text[1..]),
+        _ => return None,
+    };
+    let (h, m) = rest.split_once(':')?;
+    let (h, m): (i32, i32) = (h.parse().ok()?, m.parse().ok()?);
+    if h > 14 || m > 59 {
+        return None;
+    }
+    FixedOffset::east_opt(sign * (h * 3600 + m * 60))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -302,6 +363,18 @@ mod tests {
         assert!(aspect_matches(400, 300, 4032, 3024));
         assert!(aspect_matches(300, 400, 4032, 3024), "rotated");
         assert!(!aspect_matches(400, 400, 4032, 3024), "single 512x512 tile");
+    }
+
+    #[test]
+    fn exif_offsets() {
+        assert_eq!(
+            parse_offset("+05:45"),
+            FixedOffset::east_opt(5 * 3600 + 45 * 60)
+        );
+        assert_eq!(parse_offset("-03:00"), FixedOffset::west_opt(3 * 3600));
+        for bad in ["", "05:45", "+5", "+15:00", "   :  "] {
+            assert_eq!(parse_offset(bad), None, "{bad}");
+        }
     }
 
     #[test]

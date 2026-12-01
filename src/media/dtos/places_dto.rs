@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use crate::media::dtos::MediaKind;
+use crate::media::dtos::{MediaKind, ScreenshotFilter};
 
 #[derive(Deserialize)]
 pub struct PlacesPayloadDto {
@@ -8,6 +8,7 @@ pub struct PlacesPayloadDto {
     pub favorites: bool,
     pub media_type: Option<MediaKind>,
     pub q: Option<String>,
+    pub screenshots: Option<ScreenshotFilter>,
 }
 
 /// Every located item in the library (with the filters), newest first.
