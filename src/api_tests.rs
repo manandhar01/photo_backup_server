@@ -5438,3 +5438,42 @@ async fn thumbnail_size_is_the_shape_as_shown(pool: PgPool) {
     );
     assert_eq!(shape().await, (json!(64), json!(48)));
 }
+
+#[sqlx::test(migrations = "./migrations")]
+async fn re_reading_dates_never_drops_a_known_one(pool: PgPool) {
+    use crate::media::services::CaptureDateService;
+
+    let app = test_app(pool.clone());
+    let (alice, _) = app.user("alice").await;
+    // No date in the file or its name.
+    let id = app.upload_one(&alice, "cat.png", &png_variant(42)).await["media_id"]
+        .as_i64()
+        .unwrap();
+
+    // A date it got some other way (e.g. before dates were read this way).
+    sqlx::query(SET_TAKEN)
+        .bind(id as i32)
+        .bind("2019-06-15 08:00:00")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("update media_metadata set dates_checked_at = null")
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    assert_eq!(CaptureDateService::run_pending(&pool).await.unwrap(), 1);
+    let meta = app
+        .request(
+            Method::GET,
+            &format!("/media/{id}"),
+            Some(&alice),
+            None,
+            &[],
+        )
+        .await
+        .json()["metadata"]
+        .clone();
+    assert_eq!(meta["taken_at_local"], "2019-06-15T08:00:00");
+    assert_eq!(meta["taken_at_source"], "exif");
+}
