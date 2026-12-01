@@ -1716,6 +1716,122 @@ async fn check_hashes_reports_only_the_callers_live_media(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "./migrations")]
+async fn check_hashes_can_report_what_the_user_removed(pool: PgPool) {
+    let app = test_app(pool);
+    let (alice, _) = app.user("alice").await;
+    let (bob, _) = app.user("bob").await;
+
+    let upload = |token: String, name: &'static str, data: Vec<u8>| {
+        let app = &app;
+        async move {
+            app.upload_chunk(&token, name, 0, 1, &data).await.json()["media_id"]
+                .as_i64()
+                .unwrap()
+        }
+    };
+    let (kept, trashed, purged, twin, unknown) = (
+        png_variant(11),
+        png_variant(12),
+        png_variant(13),
+        png_variant(14),
+        png_variant(15),
+    );
+    let kept_id = upload(alice.clone(), "kept.png", kept.clone()).await;
+    let trashed_id = upload(alice.clone(), "trashed.png", trashed.clone()).await;
+    let purged_id = upload(alice.clone(), "purged.png", purged.clone()).await;
+    let twin_id = upload(alice.clone(), "twin.png", twin.clone()).await;
+    upload(bob.clone(), "bobs.png", unknown.clone()).await;
+
+    for id in [trashed_id, purged_id, twin_id] {
+        assert_eq!(
+            app.status(Method::DELETE, &format!("/media/{id}"), &alice)
+                .await,
+            StatusCode::NO_CONTENT
+        );
+    }
+    assert_eq!(
+        app.status(
+            Method::DELETE,
+            &format!("/media/{purged_id}/permanent"),
+            &alice
+        )
+        .await,
+        StatusCode::NO_CONTENT
+    );
+    // The twin is trashed, but an identical file is still live: not removed.
+    // (Uploading it again would restore the trashed one, so it's re-added
+    // through the database instead.)
+    let twin_again = sqlx::query_scalar!(
+        "insert into media (user_id, filename, filepath, media_type)
+         select user_id, 'twin2.png', filepath, media_type from media where id = $1
+         returning id",
+        twin_id as i32
+    )
+    .fetch_one(&app.db)
+    .await
+    .unwrap();
+    sqlx::query!(
+        "insert into media_metadata (media_id, hash, mime_type)
+         select $1, hash, mime_type from media_metadata where media_id = $2",
+        twin_again,
+        twin_id as i32
+    )
+    .execute(&app.db)
+    .await
+    .unwrap();
+
+    let all = [&kept, &trashed, &purged, &twin, &unknown].map(|d| sha256_hex(d));
+    let check = |body: Value| {
+        let app = &app;
+        let alice = alice.clone();
+        async move {
+            let res = app
+                .request(
+                    Method::POST,
+                    "/media/check-hashes",
+                    Some(&alice),
+                    Some(body),
+                    &[],
+                )
+                .await;
+            assert_eq!(res.status, StatusCode::OK, "{:?}", res.json());
+            res.json()
+        }
+    };
+
+    // Without the flag the response is as before: no `removed` at all.
+    let plain = check(json!({ "hashes": all })).await;
+    assert!(plain.get("removed").is_none(), "{plain}");
+
+    let res = check(json!({ "hashes": all, "include_removed": true })).await;
+    let mut expected_removed = vec![sha256_hex(&trashed), sha256_hex(&purged)];
+    expected_removed.sort();
+    assert_eq!(res["removed"], json!(expected_removed));
+    let existing: Vec<_> = res["existing"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["media_id"].as_i64().unwrap())
+        .collect();
+    assert_eq!(existing.len(), 2, "{res}");
+    assert!(existing.contains(&kept_id));
+    assert!(existing.contains(&(twin_again as i64)));
+
+    // Restoring takes it off the removed list.
+    assert_eq!(
+        app.status(
+            Method::POST,
+            &format!("/media/{trashed_id}/restore"),
+            &alice
+        )
+        .await,
+        StatusCode::NO_CONTENT
+    );
+    let res = check(json!({ "hashes": all, "include_removed": true })).await;
+    assert_eq!(res["removed"], json!([sha256_hex(&purged)]));
+}
+
+#[sqlx::test(migrations = "./migrations")]
 async fn check_hashes_validates_input(pool: PgPool) {
     let app = test_app(pool);
     let (alice, _) = app.user("alice").await;

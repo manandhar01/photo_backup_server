@@ -60,7 +60,7 @@ PostgreSQL · jsonwebtoken · ffmpeg
 | `POST` | `/media/on-this-day` | Photos and videos taken on this day in earlier years: `{"date": "YYYY-MM-DD"}` (the client's today) returns `{"years": [{"year", "years_ago", "total", "items"}]}`, newest year first, at most 12 items per year |
 | `POST` | `/media/zip` | Prepare a zip download: `{"media_ids": [...]}` (≤ 10,000; trashed items allowed) or `{"album_id"}`, optional `"name"`; returns `201` with `{"token", "filename", "count"}` |
 | `GET` | `/media/zip/{token}` | Download the prepared zip (valid 15 minutes, for the same user) |
-| `POST` | `/media/check-hashes` | Which files are already backed up: `{"hashes": [sha256…]}` (≤ 500, lowercase hex) returns `{"existing": [{"hash", "media_id"}]}` |
+| `POST` | `/media/check-hashes` | Which files are already backed up: `{"hashes": [sha256…]}` (≤ 500, lowercase hex) returns `{"existing": [{"hash", "media_id"}]}`. With `"include_removed": true` it also returns `"removed": [sha256…]`: files the user put in the trash or deleted for good and has no live copy of, so phones don't back them up again |
 | `GET` | `/media/{id}` | Media details and metadata |
 | `DELETE` | `/media/{id}` | Move media to the trash (`204`). Files are kept until it is deleted for good |
 | `POST` | `/media/{id}/favorite` | Mark as a favourite (`204`, idempotent) |

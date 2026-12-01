@@ -476,6 +476,11 @@ pub async fn check_hashes(
     }
 
     let existing = MediaService::find_existing_hashes(&state.db, user.id, &payload.hashes).await?;
+    let removed = if payload.include_removed {
+        Some(MediaService::find_removed_hashes(&state.db, user.id, &payload.hashes).await?)
+    } else {
+        None
+    };
 
-    Ok(Json(CheckHashesResponseDto { existing }))
+    Ok(Json(CheckHashesResponseDto { existing, removed }))
 }
