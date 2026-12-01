@@ -202,8 +202,9 @@ impl CaptureDateService {
 
     /// Re-reads each pending file and stores its date. Files that are
     /// missing are left pending (the disk may not be mounted yet), so a
-    /// date is never worked out without the file's own tags. Returns how
-    /// many were updated.
+    /// date is never worked out without the file's own tags. A date already
+    /// known is never replaced by none: if nothing in the file or its clues
+    /// gives one, the old date stays. Returns how many were updated.
     pub async fn run_pending(pool: &sqlx::PgPool) -> Result<usize, AppError> {
         let tz = get_default_timezone();
         let mut updated = 0;
@@ -252,9 +253,13 @@ impl CaptureDateService {
             .map_err(|_| AppError::internal())?;
 
             let Some(m) = read else { continue };
+            // Found nothing: keep whatever date it already had.
+            let keep = m.taken_at.is_none();
             sqlx::query!(
                 r#"update media_metadata
-                   set taken_at = $2, taken_at_local = $3, taken_at_source = $4,
+                   set taken_at = case when $8 then taken_at else $2 end,
+                       taken_at_local = case when $8 then taken_at_local else $3 end,
+                       taken_at_source = case when $8 then taken_at_source else $4 end,
                        iso = coalesce($5, iso), exposure_time = coalesce($6, exposure_time),
                        lens_model = coalesce($7, lens_model),
                        dates_checked_at = now(), updated_at = now()
@@ -265,7 +270,8 @@ impl CaptureDateService {
                 m.taken_at_source,
                 m.iso,
                 m.exposure_time,
-                m.lens_model
+                m.lens_model,
+                keep
             )
             .execute(pool)
             .await?;
