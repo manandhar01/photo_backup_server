@@ -9,6 +9,7 @@ pub mod thumbnail_service;
 pub mod trash_service;
 pub mod upload_service;
 pub mod video_service;
+pub mod zip_service;
 
 pub use cleanup_service::*;
 pub use download_service::*;
@@ -21,3 +22,4 @@ pub use thumbnail_service::*;
 pub use trash_service::*;
 pub use upload_service::*;
 pub use video_service::*;
+pub use zip_service::*;

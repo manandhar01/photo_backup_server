@@ -37,6 +37,9 @@ tracing-subscriber = { version = "0.3.19", features = ["env-filter", "fmt"] }
 # libwebp from source; needs a C compiler at build time, nothing at runtime.
 webp = { version = "0.3.1", default-features = false }
 uuid = { version = "1.16.0", features = ["serde", "v4"] }
+# Album/selection downloads: stored (uncompressed) entries streamed out as
+# they are written; photos and videos are already compressed.
+zip = { version = "=9.6.1", default-features = false, features = ["chrono"] }
 
 [dev-dependencies]
 tempfile = "3"
