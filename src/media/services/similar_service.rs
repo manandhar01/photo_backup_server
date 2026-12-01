@@ -25,6 +25,10 @@ pub const MAX_DISMISS: usize = 100;
 /// almost featureless picture: a blank frame, a plain sky, a pocket shot.
 /// They'd all look alike, so they're left out rather than lumped together.
 const MIN_FEATURE_BITS: u32 = 4;
+/// Grey levels (of 255) the shrunk picture must span to have any detail.
+/// Below this, the "brighter than its neighbour" bits would only record
+/// compression noise, so the hash is 0 (featureless).
+const MIN_CONTRAST: u8 = 12;
 
 pub struct SimilarService {}
 
@@ -34,6 +38,12 @@ impl SimilarService {
     /// re-encoding and resizing change few bits; different photos ~half.
     pub fn dhash(img: &DynamicImage) -> u64 {
         let small = img.resize_exact(9, 8, FilterType::Triangle).to_luma8();
+        let (lo, hi) = small
+            .pixels()
+            .fold((u8::MAX, 0), |(lo, hi), p| (lo.min(p[0]), hi.max(p[0])));
+        if hi.saturating_sub(lo) < MIN_CONTRAST {
+            return 0;
+        }
         let mut hash = 0u64;
         for y in 0..8 {
             for x in 0..8 {
@@ -376,6 +386,12 @@ mod tests {
             image::Rgb([30, 90, 200]),
         ));
         assert!(!SimilarService::has_features(SimilarService::dhash(&blank)));
+        // Faint noise, as lossy compression leaves on a flat picture.
+        let noisy = DynamicImage::ImageRgb8(image::RgbImage::from_fn(64, 64, |x, y| {
+            let n = ((x * 31 + y * 17) % 5) as u8;
+            image::Rgb([30 + n, 90 + n, 200 - n])
+        }));
+        assert!(!SimilarService::has_features(SimilarService::dhash(&noisy)));
         assert!(SimilarService::has_features(0x0F0F_0F0F_0F0F_0F0F));
     }
 
