@@ -134,7 +134,12 @@ impl SimilarService {
                     .await
                     .ok();
                 // e.g. the original is missing: no hash, and not retried.
-                let _ = ThumbnailService::generate(&media, &metadata, thumbnail.clone()).await;
+                if ThumbnailService::generate(&media, &metadata, thumbnail.clone())
+                    .await
+                    .is_ok()
+                {
+                    ThumbnailService::remember_size(pool, media.id, &thumbnail).await;
+                }
             }
             let rotation = media.rotation;
             let hash =

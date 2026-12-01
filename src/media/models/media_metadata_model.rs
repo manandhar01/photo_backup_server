@@ -73,6 +73,10 @@ pub struct MediaMetadataModel {
     /// What kind of photo or video it is, e.g. `screenshot`, `panorama`,
     /// `slow_mo`; from the phone, or guessed from the file.
     pub subtypes: Vec<String>,
+    /// The thumbnail's size: the item's shape as shown (upright, with the
+    /// user's rotation). `None` until the thumbnail has been made.
+    pub thumb_width: Option<i32>,
+    pub thumb_height: Option<i32>,
     /// When the phone first sent its details.
     #[serde(skip_serializing)]
     #[allow(dead_code)] // only written by queries; here so `select *` maps

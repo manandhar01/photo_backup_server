@@ -111,11 +111,11 @@ pub async fn get_thumbnail(
     if !exists || lossless {
         let metadata = optional_metadata(&state, media.id).await?;
         let made = ThumbnailService::generate(&media, &metadata, thumbnail_path.clone()).await;
-        // An old thumbnail beats none, e.g. when the original is missing.
-        if let Err(e) = made {
-            if !exists {
-                return Err(e);
-            }
+        match made {
+            Ok(_) => ThumbnailService::remember_size(&state.db, media.id, &thumbnail_path).await,
+            // An old thumbnail beats none, e.g. when the original is missing.
+            Err(e) if !exists => return Err(e),
+            Err(_) => {}
         }
     }
 
@@ -337,8 +337,10 @@ pub async fn rotate_media(
     let media = MediaModel { rotation, ..media };
     let thumbnail_path = FileService::thumbnail_path(&state.upload_dir, &user, &media.filename)?;
     let metadata = optional_metadata(&state, media.id).await?;
-    if let Err(e) = ThumbnailService::generate(&media, &metadata, thumbnail_path).await {
-        tracing::warn!("Couldn't remake the thumbnail of {id} after rotating: {e:?}");
+    match ThumbnailService::generate(&media, &metadata, thumbnail_path.clone()).await {
+        // A quarter turn swaps the tile's shape.
+        Ok(_) => ThumbnailService::remember_size(&state.db, id, &thumbnail_path).await,
+        Err(e) => tracing::warn!("Couldn't remake the thumbnail of {id} after rotating: {e:?}"),
     }
 
     Ok(Json(RotateResponseDto { rotation }))

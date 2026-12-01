@@ -101,6 +101,83 @@ impl ThumbnailService {
         }
     }
 
+    /// The pixel size of a thumbnail file, from its header. Blocking.
+    pub fn read_size(path: &Path) -> Option<(i32, i32)> {
+        let info = imageinfo::ImageInfo::from_file_path(path).ok()?;
+        let (w, h) = (info.size.width as i32, info.size.height as i32);
+        (w > 0 && h > 0).then_some((w, h))
+    }
+
+    /// Stores the size of `media_id`'s thumbnail at `path`, just written.
+    /// Best effort: the web falls back to square tiles without it.
+    pub async fn remember_size(pool: &sqlx::PgPool, media_id: i32, path: &Path) {
+        let path = path.to_path_buf();
+        let Ok(Some((w, h))) = tokio::task::spawn_blocking(move || Self::read_size(&path)).await
+        else {
+            return;
+        };
+        if let Err(e) = sqlx::query!(
+            r#"update media_metadata set thumb_width = $2, thumb_height = $3
+               where media_id = $1 and deleted_at is null"#,
+            media_id,
+            w,
+            h
+        )
+        .execute(pool)
+        .await
+        {
+            tracing::warn!("Couldn't store the thumbnail size of {media_id}: {e}");
+        }
+    }
+
+    /// Reads the size of thumbnails made before sizes were stored. Missing
+    /// thumbnails are skipped: they get one (and a size) on first request.
+    /// Returns how many were filled in.
+    pub async fn backfill_sizes(pool: &sqlx::PgPool, upload_dir: &Path) -> Result<usize, AppError> {
+        let users = sqlx::query_as!(UserModel, r#"select * from users"#)
+            .fetch_all(pool)
+            .await?;
+        let pending = sqlx::query!(
+            r#"select a.id, a.user_id, a.filename
+               from media a
+               join media_metadata b on a.id = b.media_id and b.deleted_at is null
+               where a.deleted_at is null and b.thumb_width is null
+                 and a.media_type in ($1, $2)
+               order by a.id"#,
+            MediaTypeEnum::Photo as i32,
+            MediaTypeEnum::Video as i32
+        )
+        .fetch_all(pool)
+        .await?;
+
+        let mut filled = 0;
+        for row in pending {
+            let Some(user) = users.iter().find(|u| u.id == row.user_id) else {
+                continue;
+            };
+            let Ok(path) = FileService::thumbnail_path(upload_dir, user, &row.filename) else {
+                continue;
+            };
+            let size = tokio::task::spawn_blocking(move || Self::read_size(&path))
+                .await
+                .ok()
+                .flatten();
+            if let Some((w, h)) = size {
+                sqlx::query!(
+                    r#"update media_metadata set thumb_width = $2, thumb_height = $3
+                       where media_id = $1 and deleted_at is null"#,
+                    row.id,
+                    w,
+                    h
+                )
+                .execute(pool)
+                .await?;
+                filled += 1;
+            }
+        }
+        Ok(filled)
+    }
+
     /// Converts thumbnails made before they were lossy, one at a time in the
     /// background. Already-converted ones are skipped, so it is cheap to run
     /// on every start. The thumbnail endpoint also converts on request, so
@@ -111,6 +188,12 @@ impl ThumbnailService {
                 Ok(0) => {}
                 Ok(n) => tracing::info!("Converted {n} thumbnail(s) to lossy WebP"),
                 Err(e) => tracing::warn!("Thumbnail conversion stopped: {e:?}"),
+            }
+            // After conversion, so sizes are read from the final files.
+            match Self::backfill_sizes(&pool, &upload_dir).await {
+                Ok(0) => {}
+                Ok(n) => tracing::info!("Read the size of {n} thumbnail(s)"),
+                Err(e) => tracing::warn!("Reading thumbnail sizes stopped: {e:?}"),
             }
         });
     }
@@ -153,8 +236,11 @@ impl ThumbnailService {
             let metadata = MediaMetadataService::get_metadata_for_media(pool, item.id)
                 .await
                 .ok();
-            match Self::generate(item, &metadata, path).await {
-                Ok(_) => converted += 1,
+            match Self::generate(item, &metadata, path.clone()).await {
+                Ok(_) => {
+                    Self::remember_size(pool, item.id, &path).await;
+                    converted += 1;
+                }
                 // e.g. the original is missing: keep the old thumbnail.
                 Err(e) => tracing::debug!("Could not convert thumbnail of {}: {e:?}", item.id),
             }

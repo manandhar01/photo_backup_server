@@ -15,8 +15,8 @@ use crate::media::{
     models::MediaMetadataModel,
     services::{
         CaptureDateService, DeviceDetailsService, FileDates, FileService, LivePhotoService,
-        MediaMetadataService, MediaService, PhotoService, SimilarService, TrashService,
-        VideoService, THUMBNAIL_SIZE,
+        MediaMetadataService, MediaService, PhotoService, SimilarService, ThumbnailService,
+        TrashService, VideoService, THUMBNAIL_SIZE,
     },
 };
 use crate::storage::services::{DiskService, IntegrityService};
@@ -413,6 +413,9 @@ impl UploadService {
             MediaTypeEnum::Unknown => None,
         };
 
+        if let Some(Ok(path)) = &thumbnail {
+            ThumbnailService::remember_size(&state.db, media.id, path).await;
+        }
         match thumbnail {
             Some(Ok(path)) if media_type == MediaTypeEnum::Photo => {
                 SimilarService::record_thumbnail(&state.db, media.id, path).await;

@@ -5387,3 +5387,54 @@ async fn screenshots_can_be_hidden_or_shown_alone(pool: PgPool) {
         .sum();
     assert_eq!(total, 2);
 }
+
+#[sqlx::test(migrations = "./migrations")]
+async fn thumbnail_size_is_the_shape_as_shown(pool: PgPool) {
+    let app = test_app(pool.clone());
+    let (alice, _) = app.user("alice").await;
+
+    // Stored 64x48 with "rotate 90°" in its EXIF: shown as a 48x64 portrait.
+    let id = app
+        .upload_one(&alice, "portrait.jpg", &jpeg_with_orientation_6())
+        .await["media_id"]
+        .as_i64()
+        .unwrap();
+    let shape = || {
+        let app = &app;
+        let alice = alice.clone();
+        async move {
+            let list = app
+                .json(Method::POST, "/media/list", &alice, Some(json!({})))
+                .await
+                .json();
+            let meta = &list["data"][0]["media_metadata"];
+            (meta["thumb_width"].clone(), meta["thumb_height"].clone())
+        }
+    };
+    assert_eq!(shape().await, (json!(48), json!(64)));
+
+    // A quarter turn by the user swaps it.
+    let res = app
+        .json(
+            Method::POST,
+            &format!("/media/{id}/rotate"),
+            &alice,
+            Some(json!({ "by": 90 })),
+        )
+        .await;
+    assert_eq!(res.status, StatusCode::OK, "{:?}", res.json());
+    assert_eq!(shape().await, (json!(64), json!(48)));
+
+    // Sizes for thumbnails made before they were stored are read back.
+    sqlx::query("update media_metadata set thumb_width = null, thumb_height = null")
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        crate::media::services::ThumbnailService::backfill_sizes(&pool, app.upload_dir.path())
+            .await
+            .unwrap(),
+        1
+    );
+    assert_eq!(shape().await, (json!(64), json!(48)));
+}
