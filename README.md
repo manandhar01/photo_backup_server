@@ -47,6 +47,7 @@ PostgreSQL · jsonwebtoken · ffmpeg
 | `GET` | `/user/self` | Current user |
 | `POST` | `/media` | Upload a chunk (multipart: `fileName`, `chunkNumber`, `totalChunks`, `chunk`, optional `uploadId`) |
 | `POST` | `/media/list` | List media with pagination |
+| `POST` | `/media/timeline` | The library's months, for jumping to a date: `{"sort"?, "favorites"?, "tz"?}` returns `{"months": [{"year", "month", "count", "offset"}]}` |
 | `POST` | `/media/check-hashes` | Which files are already backed up: `{"hashes": [sha256…]}` (≤ 500, lowercase hex) returns `{"existing": [{"hash", "media_id"}]}` |
 | `GET` | `/media/{id}` | Media details and metadata |
 | `DELETE` | `/media/{id}` | Move media to the trash (`204`). Files are kept until it is deleted for good |
@@ -66,6 +67,7 @@ PostgreSQL · jsonwebtoken · ffmpeg
 | `PATCH` | `/albums/{id}` | Rename and/or set the cover: `{"name"?, "cover_media_id"?}`; `null` cover goes back to automatic |
 | `DELETE` | `/albums/{id}` | Delete the album (`204`); its media stays in the library |
 | `POST` | `/albums/{id}/media/list` | The album's items; same body and response as `/media/list` |
+| `POST` | `/albums/{id}/media/timeline` | The album's months; same body and response as `/media/timeline` |
 | `POST` | `/albums/{id}/media` | Add media: `{"media_ids": [...]}` (≤ 500) returns `{"added": n}` |
 | `POST` | `/albums/{id}/media/remove` | Take media out of the album (not the library): returns `{"removed": n}` |
 | `GET` | `/storage/status` | Disk space, the caller's library size, scan progress, and the caller's problem files from the latest completed scan |
@@ -80,7 +82,14 @@ include `favorited_at` and the `albums` the item is in. Albums only show and cou
 library: trashed items reappear when restored, and an album's cover is the chosen item or else
 the most recently added one. Trashed media is left out of `/media/list` and
 `/media/check-hashes`, but details, thumbnails, previews, streams and downloads still work for it
-so the trash can show it. Items in the trash longer than `TRASH_RETENTION_DAYS` are deleted for good
+so the trash can show it.
+
+`/media/timeline` lists months newest first, with the same `sort` and `favorites` as
+`/media/list`. Each month's `offset` is the position of its first item in `/media/list`, so
+requesting that offset starts the list at that month. A month is taken from the capture date as
+recorded (no time zone conversion), or else from the upload time in `tz`, an IANA zone name such
+as `"Asia/Kathmandu"` (default UTC; unknown zones are `400`). Items with no date at all form a
+month with `null` year and month. Items in the trash longer than `TRASH_RETENTION_DAYS` are deleted for good
 by an hourly background job.
 
 Clients should send the same random `uploadId` (letters, digits, `-`, `_`; up to 128 characters)

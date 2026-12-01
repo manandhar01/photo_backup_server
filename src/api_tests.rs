@@ -2743,3 +2743,209 @@ async fn old_lossless_thumbnails_are_converted(pool: PgPool) {
     assert_eq!(res.status, StatusCode::OK);
     assert_eq!(res.body.to_vec(), old);
 }
+
+// ---------------------------------------------------------------- timeline
+
+#[sqlx::test(migrations = "./migrations")]
+async fn timeline_lists_months_with_list_offsets(pool: PgPool) {
+    let app = test_app(pool.clone());
+    let (alice, _) = app.user("alice").await;
+    let (bob, _) = app.user("bob").await;
+
+    let timeline = |uri: String, token: String, body: Value| {
+        let app = &app;
+        async move {
+            let res = app.json(Method::POST, &uri, &token, Some(body)).await;
+            assert_eq!(res.status, StatusCode::OK, "{uri}: {:?}", res.json());
+            res.json()["months"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|m| {
+                    (
+                        m["year"].as_i64().unwrap(),
+                        m["month"].as_i64().unwrap(),
+                        m["count"].as_i64().unwrap(),
+                        m["offset"].as_i64().unwrap(),
+                    )
+                })
+                .collect::<Vec<_>>()
+        }
+    };
+
+    // Nothing uploaded yet.
+    assert!(timeline("/media/timeline".into(), alice.clone(), json!({}))
+        .await
+        .is_empty());
+
+    let mut ids = Vec::new();
+    for i in 1..=4u8 {
+        ids.push(
+            app.upload_one(&alice, &format!("{i}.png"), &png_variant(i * 40))
+                .await["media_id"]
+                .as_i64()
+                .unwrap() as i32,
+        );
+    }
+    let (p1, p2, p3, p4) = (ids[0], ids[1], ids[2], ids[3]);
+
+    // p4 has no capture date and was uploaded on 31 Jan 20:00 UTC, which is
+    // already 1 Feb in Kathmandu (UTC+5:45).
+    for (id, taken, uploaded) in [
+        (p1, Some("2024-03-10 12:00:00"), "2025-05-01 10:00:00+00"),
+        (p2, Some("2024-03-02 12:00:00"), "2025-05-02 10:00:00+00"),
+        (p3, Some("2023-12-31 23:30:00"), "2025-04-15 10:00:00+00"),
+        (p4, None, "2024-01-31 20:00:00+00"),
+    ] {
+        sqlx::query("update media_metadata set taken_at = $2::timestamp where media_id = $1")
+            .bind(id)
+            .bind(taken)
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("update media set created_at = $2::timestamptz where id = $1")
+            .bind(id)
+            .bind(uploaded)
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+
+    // Default: date taken, UTC. List order is p1, p2, p4, p3.
+    let list = app
+        .json(Method::POST, "/media/list", &alice, Some(json!({})))
+        .await
+        .json();
+    assert_eq!(
+        TestApp::ids(&list),
+        [p1, p2, p4, p3].map(i64::from).to_vec()
+    );
+    assert_eq!(
+        timeline("/media/timeline".into(), alice.clone(), json!({})).await,
+        vec![(2024, 3, 2, 0), (2024, 1, 1, 2), (2023, 12, 1, 3)]
+    );
+
+    // Upload times are bucketed in the client's zone; taken_at is not shifted.
+    assert_eq!(
+        timeline(
+            "/media/timeline".into(),
+            alice.clone(),
+            json!({ "tz": "Asia/Kathmandu" })
+        )
+        .await,
+        vec![(2024, 3, 2, 0), (2024, 2, 1, 2), (2023, 12, 1, 3)]
+    );
+
+    // Upload order: p2, p1, p3, p4.
+    assert_eq!(
+        timeline(
+            "/media/timeline".into(),
+            alice.clone(),
+            json!({ "sort": "uploaded" })
+        )
+        .await,
+        vec![(2025, 5, 2, 0), (2025, 4, 1, 2), (2024, 1, 1, 3)]
+    );
+
+    // Each offset starts /media/list at that month's first item.
+    for (offset, first) in [(0, p2), (2, p3), (3, p4)] {
+        let page = app
+            .json(
+                Method::POST,
+                "/media/list",
+                &alice,
+                Some(json!({ "sort": "uploaded", "limit": 1, "offset": offset })),
+            )
+            .await
+            .json();
+        assert_eq!(TestApp::ids(&page), vec![i64::from(first)]);
+    }
+
+    // Favourites only.
+    for id in [p3, p4] {
+        assert_eq!(
+            app.status(Method::POST, &format!("/media/{id}/favorite"), &alice)
+                .await,
+            StatusCode::NO_CONTENT
+        );
+    }
+    assert_eq!(
+        timeline(
+            "/media/timeline".into(),
+            alice.clone(),
+            json!({ "favorites": true })
+        )
+        .await,
+        vec![(2024, 1, 1, 0), (2023, 12, 1, 1)]
+    );
+
+    // Trashed media drops out.
+    assert_eq!(
+        app.status(Method::DELETE, &format!("/media/{p2}"), &alice)
+            .await,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        timeline("/media/timeline".into(), alice.clone(), json!({})).await,
+        vec![(2024, 3, 1, 0), (2024, 1, 1, 1), (2023, 12, 1, 2)]
+    );
+
+    // Albums, and only your own.
+    let album = app
+        .json(
+            Method::POST,
+            "/albums",
+            &alice,
+            Some(json!({ "name": "Trip" })),
+        )
+        .await
+        .json()["id"]
+        .as_i64()
+        .unwrap();
+    let res = app
+        .json(
+            Method::POST,
+            &format!("/albums/{album}/media"),
+            &alice,
+            Some(json!({ "media_ids": [p1, p3] })),
+        )
+        .await;
+    assert_eq!(res.status, StatusCode::OK, "{:?}", res.json());
+    let album_uri = format!("/albums/{album}/media/timeline");
+    assert_eq!(
+        timeline(album_uri.clone(), alice.clone(), json!({})).await,
+        vec![(2024, 3, 1, 0), (2023, 12, 1, 1)]
+    );
+    let res = app
+        .json(Method::POST, &album_uri, &bob, Some(json!({})))
+        .await;
+    assert_eq!(res.status, StatusCode::NOT_FOUND);
+
+    // Bob sees none of Alice's months.
+    assert!(timeline("/media/timeline".into(), bob.clone(), json!({}))
+        .await
+        .is_empty());
+
+    // Bad input.
+    for body in [json!({ "tz": "Mars/Olympus" }), json!({ "tz": "" })] {
+        let res = app
+            .json(Method::POST, "/media/timeline", &alice, Some(body.clone()))
+            .await;
+        assert_eq!(res.status, StatusCode::BAD_REQUEST, "{body}");
+    }
+    let res = app
+        .json(
+            Method::POST,
+            "/media/timeline",
+            &alice,
+            Some(json!({ "sort": "random" })),
+        )
+        .await;
+    assert!(res.status.is_client_error(), "{}", res.status);
+    assert_eq!(
+        app.request(Method::POST, "/media/timeline", None, Some(json!({})), &[])
+            .await
+            .status,
+        StatusCode::UNAUTHORIZED
+    );
+}
