@@ -8,13 +8,21 @@ use tokio::process::Command;
 use crate::errors::app_error::AppError;
 use crate::media::{
     models::MediaMetadataModel,
-    services::{LivePhotoService, LocationService, ThumbnailService, QUICKTIME_CONTENT_IDENTIFIER},
+    services::{
+        FileDates, LivePhotoService, LocationService, ThumbnailService,
+        QUICKTIME_CONTENT_IDENTIFIER,
+    },
 };
+
+/// iPhones write the local time with its zone here, e.g. "2024-01-02T05:00:00+0545".
+const QUICKTIME_CREATION_DATE: &str = "com.apple.quicktime.creationdate";
 
 pub struct VideoService {}
 
 impl VideoService {
-    pub fn extract_video_metadata(path: &str, metadata: &mut MediaMetadataModel) {
+    /// Fills in what the file says about itself and returns its date clues.
+    pub fn extract_video_metadata(path: &str, metadata: &mut MediaMetadataModel) -> FileDates {
+        let mut dates = FileDates::default();
         match ffprobe(path) {
             Ok(info) => {
                 if let Some(duration_str) = &info.format.duration {
@@ -36,11 +44,16 @@ impl VideoService {
                         metadata.latitude = Some(lat);
                         metadata.longitude = Some(lon);
                     }
-                    if let Some(creation_time) = &tags.creation_time {
-                        if let Ok(datetime) = chrono::DateTime::parse_from_rfc3339(creation_time) {
-                            metadata.taken_at = Some(datetime.naive_utc());
-                        }
-                    }
+                    dates.video_local = tags
+                        .extra
+                        .get(QUICKTIME_CREATION_DATE)
+                        .and_then(|v| v.as_str())
+                        .and_then(parse_local_date);
+                    dates.video_utc = tags
+                        .creation_time
+                        .as_deref()
+                        .and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok())
+                        .map(|t| t.to_utc());
                 }
 
                 for stream in info.streams {
@@ -66,6 +79,7 @@ impl VideoService {
                 tracing::warn!("Could not analyze file with ffprobe: {e}");
             }
         }
+        dates
     }
 
     /// WebP thumbnail for a video: an animated preview when ffmpeg can encode WebP,
@@ -227,6 +241,14 @@ impl VideoService {
     }
 }
 
+/// A local time with its zone, as iPhones write it ("2024-01-02T05:00:00+0545")
+/// or in RFC 3339 form.
+fn parse_local_date(text: &str) -> Option<chrono::DateTime<chrono::FixedOffset>> {
+    chrono::DateTime::parse_from_str(text.trim(), "%Y-%m-%dT%H:%M:%S%z")
+        .or_else(|_| chrono::DateTime::parse_from_rfc3339(text.trim()))
+        .ok()
+}
+
 fn last_line(stderr: &[u8]) -> String {
     String::from_utf8_lossy(stderr)
         .lines()
@@ -235,4 +257,17 @@ fn last_line(stderr: &[u8]) -> String {
         .unwrap_or("no output")
         .trim()
         .to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn apple_creation_dates() {
+        let want = chrono::DateTime::parse_from_rfc3339("2024-01-02T05:00:00+05:45").ok();
+        assert_eq!(parse_local_date("2024-01-02T05:00:00+0545"), want);
+        assert_eq!(parse_local_date("2024-01-02T05:00:00+05:45"), want);
+        assert_eq!(parse_local_date("yesterday"), None);
+    }
 }

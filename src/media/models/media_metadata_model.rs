@@ -19,7 +19,14 @@ pub struct MediaMetadataModel {
     pub camera_model: Option<String>,
     pub focal_length: Option<String>,
     pub aperture: Option<String>,
-    pub taken_at: Option<NaiveDateTime>,
+    /// The moment it was taken; sorts the library.
+    pub taken_at: Option<DateTime<Utc>>,
+    /// The clock time where it was taken; shown, and groups days and months.
+    pub taken_at_local: Option<NaiveDateTime>,
+    /// Where the date came from: `exif`, `exif_local`, `video`, `phone`,
+    /// `filename` or `browser`. `None` means no date was found and the
+    /// upload time stands in.
+    pub taken_at_source: Option<String>,
     pub duration: Option<f64>,
     pub frame_rate: Option<f32>,
     pub video_codec: Option<String>,
@@ -49,6 +56,20 @@ pub struct MediaMetadataModel {
     /// Apple's Live Photo content identifier, shared by a still and its clip.
     #[serde(skip_serializing)]
     pub content_identifier: Option<String>,
+    /// When the phone's library says it was taken, as the phone reported it.
+    #[serde(skip_serializing)]
+    pub phone_taken_at: Option<DateTime<Utc>>,
+    /// The file's last-modified time, as the browser reported it.
+    #[serde(skip_serializing)]
+    pub file_modified_at: Option<DateTime<Utc>>,
+    /// When the date was last worked out; `None` queues it for the date worker.
+    #[serde(skip_serializing)]
+    #[allow(dead_code)] // only written by queries; here so `select *` maps
+    pub dates_checked_at: Option<DateTime<Utc>>,
+    pub iso: Option<i32>,
+    /// e.g. "1/120 s".
+    pub exposure_time: Option<String>,
+    pub lens_model: Option<String>,
 
     pub created_at: Option<DateTime<Utc>>,
     pub updated_at: Option<DateTime<Utc>>,

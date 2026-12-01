@@ -1,3 +1,4 @@
+pub mod capture_date_service;
 pub mod cleanup_service;
 pub mod download_service;
 pub mod file_service;
@@ -14,6 +15,7 @@ pub mod upload_service;
 pub mod video_service;
 pub mod zip_service;
 
+pub use capture_date_service::*;
 pub use cleanup_service::*;
 pub use download_service::*;
 pub use file_service::*;

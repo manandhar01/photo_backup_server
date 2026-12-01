@@ -185,7 +185,7 @@ impl ZipService {
                join album_media am on am.media_id = a.id and am.album_id = $2
                left join media_metadata b on a.id = b.media_id and b.deleted_at is null
                where a.user_id = $1 and a.deleted_at is null and a.trashed_at is null
-               order by coalesce(b.taken_at at time zone 'UTC', a.created_at), a.id"#,
+               order by coalesce(b.taken_at, a.created_at), a.id"#,
             user_id,
             album_id
         )
@@ -215,7 +215,7 @@ impl ZipService {
         let rows = sqlx::query!(
             r#"select a.id as "id!", a.filepath as "filepath!", a.filename as "filename!", a.created_at,
                       b.original_filename as "original_filename?",
-                      b.taken_at as "taken_at?", b.size as "size?"
+                      b.taken_at_local as "taken_at_local?", b.size as "size?"
                from media a
                left join media_metadata b on a.id = b.media_id and b.deleted_at is null
                where a.user_id = $1 and a.deleted_at is null and a.id = any($2)"#,
@@ -232,7 +232,7 @@ impl ZipService {
                     ZipEntry {
                         filepath: r.filepath,
                         name: r.original_filename.unwrap_or(r.filename),
-                        modified: r.taken_at.or(r.created_at.map(|t| t.naive_utc())),
+                        modified: r.taken_at_local.or(r.created_at.map(|t| t.naive_utc())),
                         size: r.size,
                     },
                 )

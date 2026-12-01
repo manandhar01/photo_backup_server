@@ -169,7 +169,7 @@ impl SimilarService {
                       coalesce(b.width, 0)::bigint * coalesce(b.height, 0)::bigint as "pixels!",
                       coalesce(b.size, 0) as "size!",
                       a.favorited_at is not null as "favorite!",
-                      coalesce(b.taken_at at time zone 'UTC', a.created_at) as taken
+                      coalesce(b.taken_at, a.created_at) as taken
                from media a
                join media_metadata b on a.id = b.media_id and b.deleted_at is null
                where a.user_id = $1 and a.deleted_at is null and a.trashed_at is null

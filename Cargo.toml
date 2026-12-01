@@ -40,6 +40,8 @@ uuid = { version = "1.16.0", features = ["serde", "v4"] }
 # Album/selection downloads: stored (uncompressed) entries streamed out as
 # they are written; photos and videos are already compressed.
 zip = { version = "=9.6.1", default-features = false, features = ["chrono"] }
+regex = "1.13.2"
+chrono-tz = "0.10.4"
 
 [dev-dependencies]
 tempfile = "3"

@@ -7,14 +7,15 @@ use std::path::{Path, PathBuf};
 use tokio::{fs, io::AsyncWriteExt};
 
 use crate::app::AppState;
+use crate::config::get_default_timezone;
 use crate::errors::app_error::AppError;
 use crate::media::{
     dtos::UploadResponseDto,
     enums::media_type_enum::MediaTypeEnum,
     models::MediaMetadataModel,
     services::{
-        FileService, LivePhotoService, MediaMetadataService, MediaService, PhotoService,
-        SimilarService, TrashService, VideoService, THUMBNAIL_SIZE,
+        CaptureDateService, FileDates, FileService, LivePhotoService, MediaMetadataService,
+        MediaService, PhotoService, SimilarService, TrashService, VideoService, THUMBNAIL_SIZE,
     },
 };
 use crate::storage::services::{DiskService, IntegrityService};
@@ -499,11 +500,14 @@ impl UploadService {
                 ..Default::default()
             };
 
-            if mime_type.starts_with("image/") {
-                PhotoService::extract_photo_metadata(&path, &mut metadata);
+            let dates = if mime_type.starts_with("image/") {
+                PhotoService::extract_photo_metadata(&path, &mut metadata)
             } else if mime_type.starts_with("video/") {
-                VideoService::extract_video_metadata(&path, &mut metadata);
-            }
+                VideoService::extract_video_metadata(&path, &mut metadata)
+            } else {
+                FileDates::default()
+            };
+            CaptureDateService::apply(&mut metadata, dates, get_default_timezone());
 
             if let Ok(hash) = FileService::generate_file_hash(&path) {
                 metadata.hash = Some(hash);

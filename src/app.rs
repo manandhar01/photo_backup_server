@@ -18,8 +18,8 @@ use crate::device::routes::device_routes;
 use crate::errors::app_error::AppError;
 use crate::media::routes::media_routes;
 use crate::media::services::{
-    CleanupService, LocationService, PlaybackQueue, PlaybackService, SimilarService,
-    ThumbnailService, TrashService,
+    CaptureDateService, CleanupService, LocationService, PlaybackQueue, PlaybackService,
+    SimilarService, ThumbnailService, TrashService,
 };
 use crate::storage::{routes::storage_routes, services::IntegrityService};
 use crate::test::routes::test_routes;
@@ -105,6 +105,7 @@ pub async fn create_app() -> Router {
     CleanupService::spawn_upload_temp_sweeper(state.upload_dir.clone(), get_upload_temp_ttl());
     ThumbnailService::spawn_upgrade(state.db.clone(), state.upload_dir.clone());
     LocationService::spawn_backfill(state.db.clone());
+    CaptureDateService::spawn_backfill(state.db.clone());
     SimilarService::spawn_backfill(state.db.clone(), state.upload_dir.clone());
     if get_video_conversion_enabled() {
         PlaybackService::spawn_worker(

@@ -42,6 +42,14 @@ impl TestResponse {
     }
 }
 
+/// Sets a capture date (a clock time, read as UTC) the way the date worker
+/// would; `NULL` clears it so the upload time stands in. Binds: media id, time.
+const SET_TAKEN: &str = "update media_metadata
+     set taken_at_local = $2::timestamp,
+         taken_at = $2::timestamp at time zone 'UTC',
+         taken_at_source = case when $2 is null then null else 'exif' end
+     where media_id = $1";
+
 fn test_app(pool: PgPool) -> TestApp {
     test_app_with_min_free(pool, 0)
 }
@@ -1290,7 +1298,7 @@ async fn list_sorts_by_date_taken_or_upload(pool: PgPool) {
         (b, None),
         (c, Some("2010-01-01 08:00:00")),
     ] {
-        sqlx::query("update media_metadata set taken_at = $2::timestamp where media_id = $1")
+        sqlx::query(SET_TAKEN)
             .bind(id)
             .bind(taken)
             .execute(&pool)
@@ -1532,7 +1540,11 @@ async fn heic_photo_gets_metadata_thumbnail_and_jpeg_preview(pool: PgPool) {
     assert_eq!(detail["metadata"]["mime_type"], "image/heif");
     assert_eq!(detail["metadata"]["width"], 1024);
     assert_eq!(detail["metadata"]["height"], 768);
-    assert_eq!(detail["metadata"]["taken_at"], "2024-08-17T19:05:00");
+    // The camera's clock time; the file has no time zone, so the moment
+    // depends on DEFAULT_TIMEZONE.
+    assert_eq!(detail["metadata"]["taken_at_local"], "2024-08-17T19:05:00");
+    assert_eq!(detail["metadata"]["taken_at_source"], "exif_local");
+    assert!(detail["metadata"]["taken_at"].is_string());
 
     // The preview was made at upload time, not on first request.
     let previews: Vec<_> = files_under(app.upload_dir.path())
@@ -2939,7 +2951,7 @@ async fn timeline_lists_months_with_list_offsets(pool: PgPool) {
         (p3, Some("2023-12-31 23:30:00"), "2025-04-15 10:00:00+00"),
         (p4, None, "2024-01-31 20:00:00+00"),
     ] {
-        sqlx::query("update media_metadata set taken_at = $2::timestamp where media_id = $1")
+        sqlx::query(SET_TAKEN)
             .bind(id)
             .bind(taken)
             .execute(&pool)
@@ -3232,7 +3244,7 @@ async fn on_this_day_lists_earlier_years(pool: PgPool) {
             .await["media_id"]
             .as_i64()
             .unwrap();
-        sqlx::query("update media_metadata set taken_at = $2::timestamp where media_id = $1")
+        sqlx::query(SET_TAKEN)
             .bind(id as i32)
             .bind(when)
             .execute(&pool)
@@ -3301,7 +3313,11 @@ async fn on_this_day_lists_earlier_years(pool: PgPool) {
             .as_i64()
             .unwrap();
         sqlx::query(
-            "update media_metadata set taken_at = '2019-06-15 08:00'::timestamp + $2 * interval '1 minute' where media_id = $1",
+            "update media_metadata
+             set taken_at_local = '2019-06-15 08:00'::timestamp + $2 * interval '1 minute',
+                 taken_at = ('2019-06-15 08:00'::timestamp + $2 * interval '1 minute') at time zone 'UTC',
+                 taken_at_source = 'exif'
+             where media_id = $1",
         )
         .bind(id as i32)
         .bind(i as i32)
@@ -3762,7 +3778,7 @@ async fn zip_downloads_selections_and_albums(pool: PgPool) {
         (b, "2024-01-01 00:00:00"),
         (c, "2024-01-03 00:00:00"),
     ] {
-        sqlx::query("update media_metadata set taken_at = $2::timestamp where media_id = $1")
+        sqlx::query(SET_TAKEN)
             .bind(id as i32)
             .bind(taken)
             .execute(&pool)
@@ -4944,4 +4960,192 @@ async fn live_photos_pair_with_their_clips(pool: PgPool) {
     let late = upload(alice.clone(), "IMG_0003.MOV", live_clip("LIVE-THREE", 3)).await;
     assert!(detail(late).await["trashed_at"].is_string());
     assert_eq!(detail(alone).await["live_video_id"], late);
+}
+
+/// A JPEG whose EXIF says it was taken at `date` ("2024:01:02 05:00:00"),
+/// with `offset` ("+05:45") as its time zone when given.
+fn jpeg_taken(seed: u8, date: &str, offset: Option<&str>) -> Vec<u8> {
+    use exif::{Field, In, Tag, Value};
+
+    let img = image::RgbImage::from_fn(40, 30, |x, y| image::Rgb([seed, x as u8 * 6, y as u8 * 8]));
+    let mut jpeg = std::io::Cursor::new(Vec::new());
+    img.write_to(&mut jpeg, image::ImageFormat::Jpeg).unwrap();
+    let jpeg = jpeg.into_inner();
+
+    let ascii = |tag, text: &str| Field {
+        tag,
+        ifd_num: In::PRIMARY,
+        value: Value::Ascii(vec![text.as_bytes().to_vec()]),
+    };
+    let mut fields = vec![ascii(Tag::DateTimeOriginal, date)];
+    if let Some(offset) = offset {
+        fields.push(ascii(Tag::OffsetTimeOriginal, offset));
+    }
+    let mut writer = exif::experimental::Writer::new();
+    for f in &fields {
+        writer.push_field(f);
+    }
+    let mut tiff = std::io::Cursor::new(Vec::new());
+    writer.write(&mut tiff, false).unwrap();
+    let tiff = tiff.into_inner();
+
+    let mut out = jpeg[..2].to_vec();
+    out.extend_from_slice(&[0xFF, 0xE1]);
+    out.extend_from_slice(&((2 + 6 + tiff.len()) as u16).to_be_bytes());
+    out.extend_from_slice(b"Exif\0\0");
+    out.extend_from_slice(&tiff);
+    out.extend_from_slice(&jpeg[2..]);
+    out
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn capture_dates_order_by_moment_and_group_by_local_day(pool: PgPool) {
+    let app = test_app(pool.clone());
+    let (alice, _) = app.user("alice").await;
+    let upload = |name: &'static str, data: Vec<u8>| {
+        let app = &app;
+        let alice = alice.clone();
+        async move {
+            app.upload_one(&alice, name, &data).await["media_id"]
+                .as_i64()
+                .unwrap()
+        }
+    };
+
+    // 05:00 on 2 January in Kathmandu is 23:15 UTC on 1 January.
+    let kathmandu = upload(
+        "ktm.jpg",
+        jpeg_taken(1, "2024:01:02 05:00:00", Some("+05:45")),
+    )
+    .await;
+    // Ten minutes later, by the iPhone's local date tag.
+    let video = if ffmpeg_available() {
+        Some(
+            upload(
+                "ktm.mov",
+                video_with_metadata(
+                    "mov",
+                    &[
+                        "-movflags",
+                        "use_metadata_tags",
+                        "-metadata",
+                        "com.apple.quicktime.creationdate=2024-01-02T05:10:00+0545",
+                        "-metadata",
+                        "creation_time=2024-01-01T23:25:00Z",
+                    ],
+                ),
+            )
+            .await,
+        )
+    } else {
+        eprintln!("ffmpeg not found; skipping the video");
+        None
+    };
+    // 23:30 on 1 January in London: later than both, but on the 1st.
+    let london = upload(
+        "london.jpg",
+        jpeg_taken(2, "2024:01:01 23:30:00", Some("+00:00")),
+    )
+    .await;
+    // No tags at all: the filename has the date.
+    let screenshot = upload("Screenshot_20231231-120000.png", png_variant(3)).await;
+
+    let detail = |id: i64| {
+        let app = &app;
+        let alice = alice.clone();
+        async move {
+            app.request(
+                Method::GET,
+                &format!("/media/{id}"),
+                Some(&alice),
+                None,
+                &[],
+            )
+            .await
+            .json()["metadata"]
+                .clone()
+        }
+    };
+    let k = detail(kathmandu).await;
+    assert_eq!(k["taken_at"], "2024-01-01T23:15:00Z");
+    assert_eq!(k["taken_at_local"], "2024-01-02T05:00:00");
+    assert_eq!(k["taken_at_source"], "exif");
+    let s = detail(screenshot).await;
+    assert_eq!(s["taken_at_local"], "2023-12-31T12:00:00");
+    assert_eq!(s["taken_at_source"], "filename");
+    if let Some(video) = video {
+        let v = detail(video).await;
+        assert_eq!(v["taken_at"], "2024-01-01T23:25:00Z");
+        assert_eq!(v["taken_at_local"], "2024-01-02T05:10:00");
+        assert_eq!(v["taken_at_source"], "video");
+    }
+
+    // Newest moment first, whatever the time zone.
+    let list = app
+        .json(Method::POST, "/media/list", &alice, Some(json!({})))
+        .await
+        .json();
+    let mut expected = vec![london];
+    expected.extend(video);
+    expected.extend([kathmandu, screenshot]);
+    assert_eq!(TestApp::ids(&list), expected);
+
+    // "On this day" goes by the local day: the London photo is on the 1st.
+    let on_jan_2 = app
+        .json(
+            Method::POST,
+            "/media/on-this-day",
+            &alice,
+            Some(json!({ "date": "2026-01-02" })),
+        )
+        .await
+        .json();
+    let mut ids: Vec<i64> = TestApp::ids(&json!({ "data": on_jan_2["years"][0]["items"] }));
+    ids.sort();
+    let mut want = vec![kathmandu];
+    want.extend(video);
+    want.sort();
+    assert_eq!(ids, want);
+
+    // The backfill works the same dates out again from the files...
+    sqlx::query(
+        "update media_metadata
+         set taken_at = null, taken_at_local = null, taken_at_source = null,
+             dates_checked_at = null",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let pending = 3 + video.is_some() as usize;
+    assert_eq!(
+        crate::media::services::CaptureDateService::run_pending(&pool)
+            .await
+            .unwrap(),
+        pending
+    );
+    let again = detail(kathmandu).await;
+    for key in ["taken_at", "taken_at_local", "taken_at_source"] {
+        assert_eq!(again[key], k[key], "{key}");
+    }
+    assert_eq!(detail(screenshot).await["taken_at_source"], "filename");
+
+    // ...and leaves media whose file is missing for later, rather than
+    // dating it without the file's own tags.
+    let path: String = sqlx::query_scalar("select filepath from media where id = $1")
+        .bind(kathmandu as i32)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    std::fs::remove_file(&path).unwrap();
+    sqlx::query("update media_metadata set dates_checked_at = null")
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        crate::media::services::CaptureDateService::run_pending(&pool)
+            .await
+            .unwrap(),
+        pending - 1
+    );
+    assert_eq!(detail(kathmandu).await["taken_at_source"], "exif");
 }
