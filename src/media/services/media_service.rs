@@ -9,7 +9,7 @@ use crate::media::{
         BoundsDto, ExistingHashDto, MediaKind, MediaListPayloadDto, MediaListResponseDto,
         MediaListRow, MediaTimelinePayloadDto, MediaTimelineResponseDto, OnThisDayResponseDto,
         OnThisDayYearDto, PaginationMetadataDto, PlacePointDto, PlacesPayloadDto,
-        PlacesResponseDto, TimelineMonthDto,
+        PlacesResponseDto, ScreenshotFilter, TimelineMonthDto,
     },
     models::MediaModel,
 };
@@ -31,6 +31,8 @@ pub struct MediaFilter {
     pub patterns: Vec<String>,
     /// Only items located inside this area.
     pub bounds: Option<BoundsDto>,
+    /// `Some(true)`: only screenshots and screen recordings; `Some(false)`: none.
+    pub screenshots: Option<bool>,
 }
 
 impl MediaFilter {
@@ -39,6 +41,7 @@ impl MediaFilter {
         media_type: Option<MediaKind>,
         q: Option<&str>,
         bounds: Option<BoundsDto>,
+        screenshots: Option<ScreenshotFilter>,
     ) -> Result<Self, AppError> {
         if let Some(b) = bounds {
             let lat_ok = |v: f64| (-90.0..=90.0).contains(&v);
@@ -73,6 +76,7 @@ impl MediaFilter {
                 })
                 .collect(),
             bounds,
+            screenshots: screenshots.map(|s| s == ScreenshotFilter::Only),
         })
     }
 
@@ -151,6 +155,7 @@ impl MediaService {
             payload.media_type,
             payload.q.as_deref(),
             payload.bounds,
+            payload.screenshots,
         )?;
 
         let media = sqlx::query_as!(
@@ -169,6 +174,8 @@ impl MediaService {
                      select 1 from unnest($8::text[]) p
                      where concat_ws(' ', coalesce(b.original_filename, a.filename), b.camera_make, b.camera_model)
                            not ilike p)
+                 and ($13::bool is null
+                      or (coalesce(b.subtypes, '{}') && array['screenshot', 'screen_recording']) = $13)
                  and ($9::float8 is null or (
                      b.latitude between $9 and $11::float8
                      and case when $10::float8 <= $12::float8 then b.longitude between $10 and $12
@@ -189,7 +196,8 @@ impl MediaService {
             filter.south(),
             filter.west(),
             filter.north(),
-            filter.east()
+            filter.east(),
+            filter.screenshots
         )
         .fetch_all(pool)
         .await?;
@@ -207,6 +215,8 @@ impl MediaService {
                      select 1 from unnest($5::text[]) p
                      where concat_ws(' ', coalesce(b.original_filename, a.filename), b.camera_make, b.camera_model)
                            not ilike p)
+                 and ($10::bool is null
+                      or (coalesce(b.subtypes, '{}') && array['screenshot', 'screen_recording']) = $10)
                  and ($6::float8 is null or (
                      b.latitude between $6 and $8::float8
                      and case when $7::float8 <= $9::float8 then b.longitude between $7 and $9
@@ -219,7 +229,8 @@ impl MediaService {
             filter.south(),
             filter.west(),
             filter.north(),
-            filter.east()
+            filter.east(),
+            filter.screenshots
         )
         .fetch_one(pool)
         .await?
@@ -256,6 +267,7 @@ impl MediaService {
             payload.media_type,
             payload.q.as_deref(),
             payload.bounds,
+            payload.screenshots,
         )?;
 
         let known = sqlx::query_scalar!(
@@ -293,6 +305,8 @@ impl MediaService {
                          select 1 from unnest($7::text[]) p
                          where concat_ws(' ', coalesce(b.original_filename, a.filename), b.camera_make, b.camera_model)
                                not ilike p)
+                     and ($12::bool is null
+                          or (coalesce(b.subtypes, '{}') && array['screenshot', 'screen_recording']) = $12)
                      and ($8::float8 is null or (
                          b.latitude between $8 and $10::float8
                          and case when $9::float8 <= $11::float8 then b.longitude between $9 and $11
@@ -315,7 +329,8 @@ impl MediaService {
             filter.south(),
             filter.west(),
             filter.north(),
-            filter.east()
+            filter.east(),
+            filter.screenshots
         )
         .fetch_all(pool)
         .await?;
@@ -345,6 +360,7 @@ impl MediaService {
             payload.media_type,
             payload.q.as_deref(),
             None,
+            payload.screenshots,
         )?;
 
         let points = sqlx::query!(
@@ -360,11 +376,14 @@ impl MediaService {
                      select 1 from unnest($4::text[]) p
                      where concat_ws(' ', coalesce(b.original_filename, a.filename), b.camera_make, b.camera_model)
                            not ilike p)
+                 and ($5::bool is null
+                      or (coalesce(b.subtypes, '{}') && array['screenshot', 'screen_recording']) = $5)
                order by coalesce(b.taken_at, a.created_at) desc nulls last, a.id desc"#,
             user_id,
             filter.favorites,
             filter.media_type,
-            &filter.patterns
+            &filter.patterns,
+            filter.screenshots
         )
         .fetch_all(pool)
         .await?

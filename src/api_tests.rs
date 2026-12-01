@@ -78,6 +78,7 @@ fn build_test_app(
         integrity_scan_interval: None,
         backup: backup.map(|make| make(upload_dir.path())),
         playback: Default::default(),
+        dates: Default::default(),
         // Accounts named "admin" (admin@example.com) are admins in tests.
         admin_emails: vec!["admin@example.com".into()],
     });
@@ -211,6 +212,30 @@ impl TestApp {
         total_chunks: usize,
         data: &[u8],
     ) -> TestResponse {
+        self.upload_chunk_with_fields(
+            token,
+            file_name,
+            upload_id,
+            chunk_number,
+            total_chunks,
+            data,
+            &[],
+        )
+        .await
+    }
+
+    /// Like `upload_chunk_with_id`, plus `extra` form fields (e.g. lastModified).
+    #[allow(clippy::too_many_arguments)]
+    async fn upload_chunk_with_fields(
+        &self,
+        token: &str,
+        file_name: &str,
+        upload_id: Option<&str>,
+        chunk_number: usize,
+        total_chunks: usize,
+        data: &[u8],
+        extra: &[(&str, &str)],
+    ) -> TestResponse {
         let boundary = "test-boundary-7MA4YWxkTrZu0gW";
         let mut body = Vec::new();
 
@@ -222,6 +247,7 @@ impl TestApp {
         if let Some(id) = upload_id {
             fields.push(("uploadId", id.to_string()));
         }
+        fields.extend(extra.iter().map(|(k, v)| (*k, v.to_string())));
 
         for (name, value) in fields {
             body.extend_from_slice(
@@ -5148,4 +5174,216 @@ async fn capture_dates_order_by_moment_and_group_by_local_day(pool: PgPool) {
         pending - 1
     );
     assert_eq!(detail(kathmandu).await["taken_at_source"], "exif");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn phone_details_fill_in_dates_kinds_and_favourites(pool: PgPool) {
+    use crate::media::services::CaptureDateService;
+
+    let app = test_app(pool.clone());
+    let (alice, _) = app.user("alice").await;
+    let (bob, _) = app.user("bob").await;
+    let id = |v: Value| v["media_id"].as_i64().unwrap();
+
+    // No date of its own.
+    let plain = id(app
+        .upload_one(&alice, "photo.jpg", &jpeg_with_orientation_6())
+        .await);
+    // The camera's clock (20:00) but no time zone: Bangkok, UTC+7.
+    let clock_only = id(app
+        .upload_one(
+            &alice,
+            "bkk.jpg",
+            &jpeg_taken(5, "2024:03:01 20:00:00", None),
+        )
+        .await);
+    // Its own date with a time zone, which the phone can't override.
+    let zoned = id(app
+        .upload_one(
+            &alice,
+            "zoned.jpg",
+            &jpeg_taken(6, "2024:03:01 20:00:00", Some("+07:00")),
+        )
+        .await);
+
+    let ms = |s: &str| {
+        chrono::DateTime::parse_from_rfc3339(s)
+            .unwrap()
+            .timestamp_millis()
+    };
+    let send = |token: String, items: Value| {
+        let app = &app;
+        async move {
+            app.json(
+                Method::POST,
+                "/media/device-details",
+                &token,
+                Some(json!({ "items": items })),
+            )
+            .await
+        }
+    };
+
+    let res = send(
+        alice.clone(),
+        json!([
+            { "media_id": plain, "taken_at": ms("2022-07-07T07:07:07Z"),
+              "subtypes": ["panorama", "nonsense"], "favorite": true },
+            { "media_id": clock_only, "taken_at": ms("2024-03-01T13:00:04Z") },
+            { "media_id": zoned, "taken_at": ms("2020-01-01T00:00:00Z") },
+        ]),
+    )
+    .await;
+    assert_eq!(res.status, StatusCode::OK, "{:?}", res.json());
+    assert_eq!(res.json()["updated"], 3);
+
+    // Someone else's media is skipped, and requests are bounded.
+    assert_eq!(
+        send(
+            bob.clone(),
+            json!([{ "media_id": plain, "favorite": true }])
+        )
+        .await
+        .json()["updated"],
+        0
+    );
+    let too_many: Vec<Value> = (0..501).map(|_| json!({ "media_id": plain })).collect();
+    assert_eq!(
+        send(alice.clone(), json!(too_many)).await.status,
+        StatusCode::BAD_REQUEST
+    );
+
+    // The date worker picks the changes up.
+    assert_eq!(CaptureDateService::run_pending(&pool).await.unwrap(), 2);
+
+    let detail = |id: i64| {
+        let app = &app;
+        let alice = alice.clone();
+        async move {
+            app.request(
+                Method::GET,
+                &format!("/media/{id}"),
+                Some(&alice),
+                None,
+                &[],
+            )
+            .await
+            .json()
+        }
+    };
+    let p = detail(plain).await;
+    assert_eq!(p["metadata"]["taken_at"], "2022-07-07T07:07:07Z");
+    assert_eq!(p["metadata"]["taken_at_source"], "phone");
+    assert_eq!(p["metadata"]["subtypes"], json!(["panorama"]));
+    assert!(p["favorited_at"].is_string());
+
+    let c = detail(clock_only).await["metadata"].clone();
+    assert_eq!(c["taken_at"], "2024-03-01T13:00:00Z");
+    assert_eq!(c["taken_at_local"], "2024-03-01T20:00:00");
+    assert_eq!(c["taken_at_source"], "exif_local");
+
+    let z = detail(zoned).await["metadata"].clone();
+    assert_eq!(z["taken_at"], "2024-03-01T13:00:00Z");
+    assert_eq!(z["taken_at_source"], "exif");
+
+    // The phone's favourite only counts the first time.
+    assert_eq!(
+        app.status(Method::DELETE, &format!("/media/{plain}/favorite"), &alice)
+            .await,
+        StatusCode::NO_CONTENT
+    );
+    send(
+        alice.clone(),
+        json!([{ "media_id": plain, "favorite": true }]),
+    )
+    .await;
+    assert!(detail(plain).await["favorited_at"].is_null());
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn screenshots_can_be_hidden_or_shown_alone(pool: PgPool) {
+    let app = test_app(pool.clone());
+    let (alice, _) = app.user("alice").await;
+    let id = |v: Value| v["media_id"].as_i64().unwrap();
+
+    let photo = id(app
+        .upload_one(
+            &alice,
+            "beach.jpg",
+            &jpeg_taken(7, "2024:05:05 10:00:00", None),
+        )
+        .await);
+    let shot = id(app
+        .upload_one(&alice, "Screenshot_20240506-090000.png", &png_variant(8))
+        .await);
+    // The browser's last-modified time dates a file with nothing else to go on.
+    let res = app
+        .upload_chunk_with_fields(
+            &alice,
+            "cat.jpg",
+            None,
+            0,
+            1,
+            &jpeg_with_orientation_6(),
+            &[("lastModified", "1650000000000")],
+        )
+        .await;
+    assert_eq!(res.status, StatusCode::OK, "{:?}", res.json());
+    let cat = id(res.json());
+
+    let ids = |body: Value| {
+        let app = &app;
+        let alice = alice.clone();
+        async move {
+            TestApp::ids(
+                &app.json(Method::POST, "/media/list", &alice, Some(body))
+                    .await
+                    .json(),
+            )
+        }
+    };
+    assert_eq!(ids(json!({})).await, [shot, photo, cat]);
+    assert_eq!(ids(json!({ "screenshots": "hide" })).await, [photo, cat]);
+    assert_eq!(ids(json!({ "screenshots": "only" })).await, [shot]);
+
+    let detail = app
+        .request(
+            Method::GET,
+            &format!("/media/{cat}"),
+            Some(&alice),
+            None,
+            &[],
+        )
+        .await
+        .json();
+    assert_eq!(detail["metadata"]["taken_at"], "2022-04-15T05:20:00Z");
+    assert_eq!(detail["metadata"]["taken_at_source"], "browser");
+    let detail = app
+        .request(
+            Method::GET,
+            &format!("/media/{shot}"),
+            Some(&alice),
+            None,
+            &[],
+        )
+        .await
+        .json();
+    assert_eq!(detail["metadata"]["subtypes"], json!(["screenshot"]));
+
+    let months = app
+        .json(
+            Method::POST,
+            "/media/timeline",
+            &alice,
+            Some(json!({ "screenshots": "hide" })),
+        )
+        .await
+        .json();
+    let total: i64 = months["months"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["count"].as_i64().unwrap())
+        .sum();
+    assert_eq!(total, 2);
 }

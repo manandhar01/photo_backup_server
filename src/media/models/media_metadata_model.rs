@@ -70,6 +70,13 @@ pub struct MediaMetadataModel {
     /// e.g. "1/120 s".
     pub exposure_time: Option<String>,
     pub lens_model: Option<String>,
+    /// What kind of photo or video it is, e.g. `screenshot`, `panorama`,
+    /// `slow_mo`; from the phone, or guessed from the file.
+    pub subtypes: Vec<String>,
+    /// When the phone first sent its details.
+    #[serde(skip_serializing)]
+    #[allow(dead_code)] // only written by queries; here so `select *` maps
+    pub phone_details_at: Option<DateTime<Utc>>,
 
     pub created_at: Option<DateTime<Utc>>,
     pub updated_at: Option<DateTime<Utc>>,

@@ -14,8 +14,9 @@ use crate::media::{
     enums::media_type_enum::MediaTypeEnum,
     models::MediaMetadataModel,
     services::{
-        CaptureDateService, FileDates, FileService, LivePhotoService, MediaMetadataService,
-        MediaService, PhotoService, SimilarService, TrashService, VideoService, THUMBNAIL_SIZE,
+        CaptureDateService, DeviceDetailsService, FileDates, FileService, LivePhotoService,
+        MediaMetadataService, MediaService, PhotoService, SimilarService, TrashService,
+        VideoService, THUMBNAIL_SIZE,
     },
 };
 use crate::storage::services::{DiskService, IntegrityService};
@@ -60,6 +61,8 @@ struct ChunkUpload {
     chunk_number: usize,
     total_chunks: usize,
     chunk_data: Vec<u8>,
+    /// The file's last-modified time from the browser, a fallback date.
+    last_modified: Option<chrono::DateTime<chrono::Utc>>,
 }
 
 impl UploadService {
@@ -169,6 +172,7 @@ impl UploadService {
         let mut chunk_number: Option<usize> = None;
         let mut total_chunks: Option<usize> = None;
         let mut chunk_data = Vec::new();
+        let mut last_modified = None;
 
         let bad_request = |msg: &str| AppError::BadRequest(msg.to_string());
 
@@ -206,6 +210,16 @@ impl UploadService {
                             .parse()
                             .map_err(|_| bad_request("Invalid totalChunks"))?,
                     );
+                }
+                // Milliseconds since the epoch; only a hint, so unreadable
+                // values are ignored rather than refused.
+                "lastModified" => {
+                    last_modified = field
+                        .text()
+                        .await
+                        .ok()
+                        .and_then(|t| t.trim().parse::<i64>().ok())
+                        .and_then(chrono::DateTime::from_timestamp_millis);
                 }
                 "chunk" => {
                     chunk_data = field
@@ -253,6 +267,7 @@ impl UploadService {
             chunk_number,
             total_chunks,
             chunk_data,
+            last_modified,
         })
     }
 
@@ -291,9 +306,12 @@ impl UploadService {
         Self::assemble_file(chunks_dir, final_path, upload.total_chunks).await?;
 
         let final_path_str = final_path.to_string_lossy().to_string();
-        let metadata =
-            Self::extract_metadata(final_path.to_path_buf(), upload.original_file_name.clone())
-                .await?;
+        let metadata = Self::extract_metadata(
+            final_path.to_path_buf(),
+            upload.original_file_name.clone(),
+            upload.last_modified,
+        )
+        .await?;
 
         if let Some(hash) = metadata.hash.as_deref() {
             if let Some((existing, in_trash)) =
@@ -483,6 +501,7 @@ impl UploadService {
     async fn extract_metadata(
         filepath: PathBuf,
         original_filename: String,
+        last_modified: Option<chrono::DateTime<chrono::Utc>>,
     ) -> Result<MediaMetadataModel, AppError> {
         tokio::task::spawn_blocking(move || -> Result<MediaMetadataModel, AppError> {
             let path = filepath.to_string_lossy().to_string();
@@ -497,6 +516,7 @@ impl UploadService {
                 mime_type: Some(mime_type.clone()),
                 size: Some(size),
                 original_filename: Some(original_filename),
+                file_modified_at: last_modified,
                 ..Default::default()
             };
 
@@ -508,6 +528,11 @@ impl UploadService {
                 FileDates::default()
             };
             CaptureDateService::apply(&mut metadata, dates, get_default_timezone());
+            metadata.subtypes = DeviceDetailsService::guess_subtypes(
+                metadata.original_filename.as_deref().unwrap_or_default(),
+                &mime_type,
+                metadata.camera_make.as_deref(),
+            );
 
             if let Ok(hash) = FileService::generate_file_hash(&path) {
                 metadata.hash = Some(hash);

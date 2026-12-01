@@ -20,9 +20,9 @@ impl MediaMetadataService {
             r#"
                 insert into media_metadata
                 (media_id, original_filename, mime_type, size, width, height, hash, camera_make, camera_model, focal_length, aperture, taken_at, duration, frame_rate, video_codec, audio_codec, video_bitrate, audio_bitrate, sample_rate, latitude, longitude, location_checked_at, created_at, updated_at, created_by, updated_by, content_identifier,
-                 taken_at_local, taken_at_source, file_modified_at, dates_checked_at, iso, exposure_time, lens_model)
+                 taken_at_local, taken_at_source, file_modified_at, dates_checked_at, iso, exposure_time, lens_model, subtypes)
                 values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $22, $23, $20, $20, $20, $21, $21, $24,
-                        $25, $26, $27, $20, $28, $29, $30)
+                        $25, $26, $27, $20, $28, $29, $30, $31)
                 returning *
             "#,
             media.id,
@@ -55,6 +55,7 @@ impl MediaMetadataService {
             metadata.iso,
             metadata.exposure_time,
             metadata.lens_model,
+            &metadata.subtypes,
         )
         .fetch_one(pool)
         .await?;

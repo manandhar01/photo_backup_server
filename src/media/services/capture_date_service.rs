@@ -1,13 +1,15 @@
 //! Works out when a photo or video was taken from every clue available:
 //! the file's own tags, the phone's library, the filename and the browser.
 
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock};
+use std::time::Duration as StdDuration;
 
 use chrono::{
     DateTime, Datelike, Duration, FixedOffset, NaiveDate, NaiveDateTime, NaiveTime, TimeZone, Utc,
 };
 use chrono_tz::Tz;
 use regex::Regex;
+use tokio::sync::Notify;
 
 use crate::config::get_default_timezone;
 use crate::errors::app_error::AppError;
@@ -79,6 +81,21 @@ pub struct CaptureDate {
     pub local: NaiveDateTime,
     pub source: DateSource,
 }
+
+/// Wakes the date worker when phone details may change a date.
+#[derive(Debug, Clone, Default)]
+pub struct DateQueue(Arc<Notify>);
+
+impl DateQueue {
+    pub fn wake(&self) {
+        // Stores a permit if the worker is busy, so nothing is missed.
+        self.0.notify_one();
+    }
+}
+
+/// How often the worker looks again without being woken, e.g. for files
+/// that were missing because the disk wasn't mounted.
+const IDLE_RECHECK: StdDuration = StdDuration::from_secs(60 * 60);
 
 pub struct CaptureDateService;
 
@@ -167,15 +184,18 @@ impl CaptureDateService {
         metadata.taken_at_source = found.map(|d| d.source.as_str().to_string());
     }
 
-    /// Works dates out again for media whose `dates_checked_at` is null, in
-    /// the background: media stored before dates were read this way, and
-    /// media whose phone details changed.
-    pub fn spawn_backfill(pool: sqlx::PgPool) {
+    /// Works dates out again, in the background, for media whose
+    /// `dates_checked_at` is null: media stored before dates were read this
+    /// way, and media whose phone details changed (`queue` wakes it).
+    pub fn spawn_worker(pool: sqlx::PgPool, queue: DateQueue) {
         tokio::spawn(async move {
-            match Self::run_pending(&pool).await {
-                Ok(0) => {}
-                Ok(n) => tracing::info!("Worked out capture dates for {n} item(s)"),
-                Err(e) => tracing::warn!("Capture date backfill stopped: {e:?}"),
+            loop {
+                match Self::run_pending(&pool).await {
+                    Ok(0) => {}
+                    Ok(n) => tracing::info!("Worked out capture dates for {n} item(s)"),
+                    Err(e) => tracing::warn!("Capture date worker: {e:?}"),
+                }
+                let _ = tokio::time::timeout(IDLE_RECHECK, queue.0.notified()).await;
             }
         });
     }
