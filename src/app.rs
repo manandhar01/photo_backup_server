@@ -11,11 +11,12 @@ use crate::auth::routes::auth_routes;
 use crate::backup::services::{BackupConfig, BackupService};
 use crate::config::{
     get_backup_config, get_frontend_origins, get_integrity_scan_interval, get_min_free_bytes,
-    get_trash_retention_days, get_upload_dir, get_upload_temp_ttl,
+    get_trash_retention_days, get_upload_dir, get_upload_temp_ttl, get_video_conversion_enabled,
 };
 use crate::media::routes::media_routes;
 use crate::media::services::{
-    CleanupService, LocationService, SimilarService, ThumbnailService, TrashService,
+    CleanupService, LocationService, PlaybackQueue, PlaybackService, SimilarService,
+    ThumbnailService, TrashService,
 };
 use crate::storage::{routes::storage_routes, services::IntegrityService};
 use crate::test::routes::test_routes;
@@ -33,6 +34,8 @@ pub struct AppState {
     pub integrity_scan_interval: Option<Duration>,
     /// `None` when BACKUP_DIR is not set.
     pub backup: Option<BackupConfig>,
+    /// Wakes the background video converter (see PlaybackService).
+    pub playback: PlaybackQueue,
 }
 
 pub async fn create_app() -> Router {
@@ -59,6 +62,7 @@ pub async fn create_app() -> Router {
         min_free_bytes: get_min_free_bytes(),
         integrity_scan_interval: get_integrity_scan_interval(),
         backup: get_backup_config(),
+        playback: PlaybackQueue::default(),
     });
 
     // Must run before a scan can start, or a scan stopped by the last
@@ -79,6 +83,15 @@ pub async fn create_app() -> Router {
     ThumbnailService::spawn_upgrade(state.db.clone(), state.upload_dir.clone());
     LocationService::spawn_backfill(state.db.clone());
     SimilarService::spawn_backfill(state.db.clone(), state.upload_dir.clone());
+    if get_video_conversion_enabled() {
+        PlaybackService::spawn_worker(
+            state.db.clone(),
+            state.upload_dir.clone(),
+            state.playback.clone(),
+        );
+    } else {
+        tracing::info!("VIDEO_CONVERSION is off: videos are streamed as stored");
+    }
     TrashService::spawn_purger(
         state.db.clone(),
         state.upload_dir.clone(),

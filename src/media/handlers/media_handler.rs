@@ -1,5 +1,5 @@
 use axum::{
-    extract::{Multipart, Path, State},
+    extract::{Multipart, Path, Query, State},
     response::Response,
     Extension, Json,
 };
@@ -25,6 +25,7 @@ use crate::media::{
     services::{
         DownloadService, FileService, MediaMetadataService, MediaService, PhotoService,
         SimilarService, ThumbnailService, TrashService, UploadService, ZipService,
+        PLAYBACK_CONVERTED,
     },
 };
 use crate::user::models::UserModel;
@@ -167,14 +168,39 @@ pub async fn get_preview(
     DownloadService::serve_file(&preview_path, "image/jpeg").await
 }
 
+#[derive(Debug, Default, serde::Deserialize)]
+pub struct StreamQuery {
+    /// Serve the stored file even when a browser-friendly copy exists.
+    #[serde(default)]
+    pub original: bool,
+}
+
+/// Streams a photo or video. Videos with a browser-friendly copy (see
+/// PlaybackService) get that copy unless `?original=true`.
 pub async fn stream_media(
     State(state): State<Arc<AppState>>,
     Extension(user): Extension<UserModel>,
     Path(id): Path<i32>,
+    Query(query): Query<StreamQuery>,
     headers: HeaderMap,
 ) -> Result<Response, AppError> {
     let media = owned_media(&state, id, &user).await?;
     let metadata = optional_metadata(&state, media.id).await?;
+
+    let converted = metadata
+        .as_ref()
+        .is_some_and(|m| m.playback.as_deref() == Some(PLAYBACK_CONVERTED));
+    if converted && !query.original {
+        let copy = FileService::playback_path(&state.upload_dir, &user, &media.filename)?;
+        if fs::try_exists(&copy).await.unwrap_or(false) {
+            return DownloadService::stream_file(&copy, "video/mp4", &headers).await;
+        }
+        // The copy went missing (e.g. a restore from backup without it):
+        // make it again, and serve the original meanwhile.
+        tracing::warn!("Playback copy of video {id} is missing; converting it again");
+        MediaMetadataService::reset_playback(&state.db, media.id).await?;
+        state.playback.wake();
+    }
 
     DownloadService::stream_media(media, metadata, headers).await
 }
@@ -370,7 +396,12 @@ pub async fn restore_media(
 ) -> Result<StatusCode, AppError> {
     let media = owned_media(&state, id, &user).await?;
 
-    TrashService::restore(&state.db, media.id, user.id).await?;
+    if TrashService::restore(&state.db, media.id, user.id).await?
+        && media.media_type == MediaTypeEnum::Video
+    {
+        // Trashed videos are skipped by the converter.
+        state.playback.wake();
+    }
 
     Ok(StatusCode::NO_CONTENT)
 }

@@ -112,8 +112,25 @@ impl FileService {
             .join(name))
     }
 
-    /// Every file derived from an original: its thumbnail and a preview for
-    /// each rotation (most won't exist).
+    /// `{upload_dir}/{user_uuid}/previews/{stem}.mp4`: a browser-friendly
+    /// H.264 copy of a video browsers can't play as stored (e.g. iPhone HEVC).
+    pub fn playback_path(
+        upload_dir: &Path,
+        user: &UserModel,
+        filename: &str,
+    ) -> Result<PathBuf, AppError> {
+        let stem = Path::new(filename)
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .ok_or_else(|| AppError::InternalServerError("Invalid filename".into()))?;
+
+        Ok(UserService::user_dir(upload_dir, user)
+            .join("previews")
+            .join(format!("{stem}.mp4")))
+    }
+
+    /// Every file derived from an original: its thumbnail, a preview for
+    /// each rotation and a video's playback copy (most won't exist).
     pub fn derived_paths(upload_dir: &Path, user: &UserModel, filename: &str) -> Vec<PathBuf> {
         let mut paths: Vec<PathBuf> = Self::thumbnail_path(upload_dir, user, filename)
             .into_iter()
@@ -121,6 +138,7 @@ impl FileService {
         for rotation in [0, 90, 180, 270] {
             paths.extend(Self::preview_path(upload_dir, user, filename, rotation));
         }
+        paths.extend(Self::playback_path(upload_dir, user, filename));
         paths
     }
 

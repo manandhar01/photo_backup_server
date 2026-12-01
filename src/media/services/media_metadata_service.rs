@@ -67,4 +67,18 @@ impl MediaMetadataService {
 
         Ok(metadata)
     }
+
+    /// Marks a video as not checked for browser playback, so the background
+    /// converter looks at it again (e.g. after its original was repaired).
+    pub async fn reset_playback(pool: &PgPool, media_id: i32) -> Result<(), sqlx::Error> {
+        sqlx::query!(
+            r#"update media_metadata set playback = null, updated_at = now()
+               where media_id = $1 and deleted_at is null"#,
+            media_id
+        )
+        .execute(pool)
+        .await?;
+
+        Ok(())
+    }
 }

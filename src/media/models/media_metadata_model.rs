@@ -42,6 +42,10 @@ pub struct MediaMetadataModel {
     #[serde(skip_serializing)]
     #[allow(dead_code)] // only written by queries; here so `select *` maps
     pub dhash_checked_at: Option<DateTime<Utc>>,
+    /// Videos only: how it plays in browsers. `None` while not checked yet,
+    /// `original` (plays as stored), `converted` (a browser-friendly copy is
+    /// streamed) or `failed` (the original is streamed).
+    pub playback: Option<String>,
 
     pub created_at: Option<DateTime<Utc>>,
     pub updated_at: Option<DateTime<Utc>>,

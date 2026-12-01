@@ -69,6 +69,7 @@ fn build_test_app(
         min_free_bytes,
         integrity_scan_interval: None,
         backup: backup.map(|make| make(upload_dir.path())),
+        playback: Default::default(),
     });
 
     let router =
@@ -4059,4 +4060,355 @@ async fn similar_photos_are_grouped_and_can_be_dismissed(pool: PgPool) {
         )
         .await;
     assert_eq!(res.status, StatusCode::BAD_REQUEST);
+}
+
+// ---------------------------------------------------------------- video playback copies
+
+/// A 2-second clip from ffmpeg: `encode` picks codec/pixel format, `rotation`
+/// adds an iPhone-style display rotation, `ext` picks the container.
+fn clip(ext: &str, encode: &[&str], rotation: Option<&str>) -> Vec<u8> {
+    let dir = tempfile::tempdir().unwrap();
+    let plain = dir.path().join(format!("plain.{ext}"));
+    let status = std::process::Command::new("ffmpeg")
+        .args(["-y", "-hide_banner", "-loglevel", "error"])
+        .args(["-f", "lavfi", "-i", "testsrc=size=320x240:rate=25"])
+        .args(["-f", "lavfi", "-i", "sine=frequency=440:sample_rate=44100"])
+        .args(["-t", "2", "-shortest"])
+        .args(encode)
+        .args(["-c:a", "aac"])
+        .arg(&plain)
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let Some(rotation) = rotation else {
+        return std::fs::read(&plain).unwrap();
+    };
+    let rotated = dir.path().join(format!("rotated.{ext}"));
+    let status = std::process::Command::new("ffmpeg")
+        .args(["-y", "-hide_banner", "-loglevel", "error"])
+        .args(["-display_rotation", rotation, "-i"])
+        .arg(&plain)
+        .args(["-c", "copy"])
+        .arg(&rotated)
+        .status()
+        .unwrap();
+    assert!(status.success());
+    std::fs::read(&rotated).unwrap()
+}
+
+/// `codec_name,width,height` of each stream in `data`, via ffprobe.
+fn probe_streams(data: &[u8]) -> Vec<String> {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("probe.bin");
+    std::fs::write(&path, data).unwrap();
+    let out = std::process::Command::new("ffprobe")
+        .args([
+            "-v",
+            "error",
+            "-show_entries",
+            "stream=codec_name,width,height",
+        ])
+        .args(["-of", "csv=p=0"])
+        .arg(&path)
+        .output()
+        .unwrap();
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .map(|l| l.trim_end_matches(',').to_string())
+        .collect()
+}
+
+fn x265_available() -> bool {
+    std::process::Command::new("ffmpeg")
+        .args(["-hide_banner", "-encoders"])
+        .output()
+        .is_ok_and(|o| {
+            let out = String::from_utf8_lossy(&o.stdout);
+            out.contains("libx265") && out.contains("libx264")
+        })
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn hevc_videos_get_a_browser_friendly_copy(pool: PgPool) {
+    if !x265_available() {
+        eprintln!("skipping: ffmpeg without libx264/libx265");
+        return;
+    }
+    let app = test_app(pool.clone());
+    let (alice, _) = app.user("alice").await;
+    let (bob, _) = app.user("bob").await;
+
+    // What an iPhone records: 10-bit HEVC in a .mov, portrait by rotation tag.
+    let iphone = clip(
+        "mov",
+        &[
+            "-c:v",
+            "libx265",
+            "-x265-params",
+            "log-level=none",
+            "-pix_fmt",
+            "yuv420p10le",
+            "-tag:v",
+            "hvc1",
+        ],
+        Some("90"),
+    );
+    let hevc = app.upload_one(&alice, "IMG_0001.MOV", &iphone).await["media_id"]
+        .as_i64()
+        .unwrap();
+    let h264_mov = app
+        .upload_one(
+            &alice,
+            "old.mov",
+            &clip("mov", &["-c:v", "libx264", "-pix_fmt", "yuv420p"], None),
+        )
+        .await["media_id"]
+        .as_i64()
+        .unwrap();
+    let mp4 = app
+        .upload_one(
+            &alice,
+            "android.mp4",
+            &clip("mp4", &["-c:v", "libx264", "-pix_fmt", "yuv420p"], None),
+        )
+        .await["media_id"]
+        .as_i64()
+        .unwrap();
+    let trashed = app
+        .upload_one(
+            &alice,
+            "trashed.mov",
+            &clip(
+                "mov",
+                &["-c:v", "libx264", "-pix_fmt", "yuv420p"],
+                Some("180"),
+            ),
+        )
+        .await["media_id"]
+        .as_i64()
+        .unwrap();
+    assert_eq!(
+        app.status(Method::DELETE, &format!("/media/{trashed}"), &alice)
+            .await,
+        StatusCode::NO_CONTENT
+    );
+
+    let playback = |id: i64| {
+        let app = &app;
+        let alice = alice.clone();
+        async move {
+            app.json(Method::GET, &format!("/media/{id}"), &alice, None)
+                .await
+                .json()["metadata"]["playback"]
+                .clone()
+        }
+    };
+    let stream = |id: i64,
+                  query: &'static str,
+                  token: String,
+                  headers: Vec<(&'static str, &'static str)>| {
+        let app = &app;
+        async move {
+            app.request(
+                Method::GET,
+                &format!("/media/{id}/stream{query}"),
+                Some(&token),
+                None,
+                &headers,
+            )
+            .await
+        }
+    };
+
+    // Not converted yet: the original is streamed.
+    assert_eq!(playback(hevc).await, Value::Null);
+    let res = stream(hevc, "", alice.clone(), vec![]).await;
+    assert_eq!(res.status, StatusCode::OK);
+    assert_eq!(res.headers[header::CONTENT_TYPE], "video/quicktime");
+    assert_eq!(res.body.len(), iphone.len());
+
+    // Trashed videos are skipped.
+    let checked =
+        crate::media::services::PlaybackService::run_pending(&pool, app.upload_dir.path())
+            .await
+            .unwrap();
+    assert_eq!(checked, 3);
+
+    assert_eq!(playback(hevc).await, "converted");
+    assert_eq!(playback(h264_mov).await, "converted");
+    assert_eq!(playback(mp4).await, "original");
+    assert_eq!(playback(trashed).await, Value::Null);
+
+    // The copy is H.264 + AAC MP4, turned upright.
+    let res = stream(hevc, "", alice.clone(), vec![]).await;
+    assert_eq!(res.status, StatusCode::OK);
+    assert_eq!(res.headers[header::CONTENT_TYPE], "video/mp4");
+    assert_eq!(res.headers[header::ACCEPT_RANGES], "bytes");
+    assert_eq!(&res.body[4..8], b"ftyp");
+    assert_eq!(probe_streams(&res.body), ["h264,240,320", "aac"]);
+    let copy_len = res.body.len();
+
+    // Range requests work on the copy (browsers seek with them).
+    let res = stream(hevc, "", alice.clone(), vec![("range", "bytes=0-99")]).await;
+    assert_eq!(res.status, StatusCode::PARTIAL_CONTENT);
+    assert_eq!(
+        res.headers[header::CONTENT_RANGE],
+        format!("bytes 0-99/{copy_len}")
+    );
+    assert_eq!(res.body.len(), 100);
+
+    // The original is still there on request, untouched.
+    let res = stream(hevc, "?original=true", alice.clone(), vec![]).await;
+    assert_eq!(res.headers[header::CONTENT_TYPE], "video/quicktime");
+    assert_eq!(res.body, iphone);
+    let detail = app
+        .json(Method::GET, &format!("/media/{hevc}"), &alice, None)
+        .await
+        .json();
+    assert_eq!(detail["metadata"]["video_codec"], "hevc");
+
+    // H.264 .mov is only repackaged: same picture size, rotation kept.
+    let res = stream(h264_mov, "", alice.clone(), vec![]).await;
+    assert_eq!(res.headers[header::CONTENT_TYPE], "video/mp4");
+    assert_eq!(probe_streams(&res.body), ["h264,320,240", "aac"]);
+
+    // Plays as stored: no copy.
+    let res = stream(mp4, "", alice.clone(), vec![]).await;
+    assert_eq!(res.headers[header::CONTENT_TYPE], "video/mp4");
+    let copies = || {
+        files_under(app.upload_dir.path())
+            .into_iter()
+            .filter(|p| p.extension().is_some_and(|e| e == "mp4"))
+            .filter(|p| p.to_string_lossy().contains("/previews/"))
+            .count()
+    };
+    assert_eq!(copies(), 2);
+
+    // Someone else's video stays private.
+    let res = stream(hevc, "", bob.clone(), vec![]).await;
+    assert_eq!(res.status, StatusCode::NOT_FOUND);
+
+    // A restored video is converted on the next pass.
+    assert_eq!(
+        app.status(Method::POST, &format!("/media/{trashed}/restore"), &alice)
+            .await,
+        StatusCode::NO_CONTENT
+    );
+    crate::media::services::PlaybackService::run_pending(&pool, app.upload_dir.path())
+        .await
+        .unwrap();
+    assert_eq!(playback(trashed).await, "converted");
+    assert_eq!(copies(), 3);
+
+    // A missing copy is remade rather than breaking playback.
+    let hevc_copy = files_under(app.upload_dir.path())
+        .into_iter()
+        .find(|p| {
+            p.to_string_lossy().contains("/previews/") && p.to_string_lossy().contains("IMG_0001")
+        })
+        .unwrap();
+    std::fs::remove_file(&hevc_copy).unwrap();
+    let res = stream(hevc, "", alice.clone(), vec![]).await;
+    assert_eq!(res.headers[header::CONTENT_TYPE], "video/quicktime");
+    assert_eq!(playback(hevc).await, Value::Null);
+    crate::media::services::PlaybackService::run_pending(&pool, app.upload_dir.path())
+        .await
+        .unwrap();
+    assert!(hevc_copy.exists());
+
+    // Deleting for good removes the copy with the original.
+    for id in [hevc, h264_mov, trashed] {
+        assert_eq!(
+            app.status(Method::DELETE, &format!("/media/{id}"), &alice)
+                .await,
+            StatusCode::NO_CONTENT
+        );
+        assert_eq!(
+            app.status(Method::DELETE, &format!("/media/{id}/permanent"), &alice)
+                .await,
+            StatusCode::NO_CONTENT
+        );
+    }
+    assert_eq!(copies(), 0);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn unreadable_videos_are_marked_failed_and_streamed_as_stored(pool: PgPool) {
+    if !ffmpeg_available() {
+        eprintln!("skipping: ffmpeg not on PATH");
+        return;
+    }
+    let app = test_app(pool.clone());
+    let (alice, _) = app.user("alice").await;
+
+    // Sniffed as a video, but not one ffmpeg can read.
+    let mut data = b"\x00\x00\x00\x14ftypqt  \x00\x00\x00\x00qt  ".to_vec();
+    data.extend(std::iter::repeat_n(0u8, 2048));
+    let id = app.upload_one(&alice, "broken.mov", &data).await["media_id"]
+        .as_i64()
+        .unwrap();
+    let detail = app
+        .json(Method::GET, &format!("/media/{id}"), &alice, None)
+        .await
+        .json();
+    assert_eq!(detail["media_type"], "Video", "{detail}");
+
+    crate::media::services::PlaybackService::run_pending(&pool, app.upload_dir.path())
+        .await
+        .unwrap();
+    let detail = app
+        .json(Method::GET, &format!("/media/{id}"), &alice, None)
+        .await
+        .json();
+    assert_eq!(detail["metadata"]["playback"], "failed");
+
+    let res = app
+        .request(
+            Method::GET,
+            &format!("/media/{id}/stream"),
+            Some(&alice),
+            None,
+            &[],
+        )
+        .await;
+    assert_eq!(res.status, StatusCode::OK);
+    assert_eq!(res.body, data);
+
+    // A video whose original is missing (e.g. a disk not mounted yet) is
+    // left unchecked and tried again later, not marked failed.
+    let gone = app
+        .upload_one(&alice, "gone.mp4", &video_with_metadata("mp4", &[]))
+        .await["media_id"]
+        .as_i64()
+        .unwrap();
+    let stored = sqlx::query_scalar!("select filepath from media where id = $1", gone as i32)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let parked = format!("{stored}.away");
+    std::fs::rename(&stored, &parked).unwrap();
+    crate::media::services::PlaybackService::run_pending(&pool, app.upload_dir.path())
+        .await
+        .unwrap();
+    let detail = app
+        .json(Method::GET, &format!("/media/{gone}"), &alice, None)
+        .await
+        .json();
+    assert_eq!(detail["metadata"]["playback"], Value::Null);
+    std::fs::rename(&parked, &stored).unwrap();
+    crate::media::services::PlaybackService::run_pending(&pool, app.upload_dir.path())
+        .await
+        .unwrap();
+    let detail = app
+        .json(Method::GET, &format!("/media/{gone}"), &alice, None)
+        .await
+        .json();
+    assert_eq!(detail["metadata"]["playback"], "original");
+
+    // Not retried on every pass.
+    let checked =
+        crate::media::services::PlaybackService::run_pending(&pool, app.upload_dir.path())
+            .await
+            .unwrap();
+    assert_eq!(checked, 0);
 }
