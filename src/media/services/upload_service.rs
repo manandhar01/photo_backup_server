@@ -13,8 +13,8 @@ use crate::media::{
     enums::media_type_enum::MediaTypeEnum,
     models::MediaMetadataModel,
     services::{
-        FileService, MediaMetadataService, MediaService, PhotoService, TrashService, VideoService,
-        THUMBNAIL_SIZE,
+        FileService, MediaMetadataService, MediaService, PhotoService, SimilarService,
+        TrashService, VideoService, THUMBNAIL_SIZE,
     },
 };
 use crate::storage::services::{DiskService, IntegrityService};
@@ -385,9 +385,15 @@ impl UploadService {
             MediaTypeEnum::Unknown => None,
         };
 
-        if let Some(Err(e)) = thumbnail {
+        match thumbnail {
+            Some(Ok(path)) if media_type == MediaTypeEnum::Photo => {
+                SimilarService::record_thumbnail(&state.db, media.id, path).await;
+            }
             // Thumbnails are regenerated on demand, so this is not fatal.
-            tracing::warn!("Thumbnail generation failed for media {}: {e:?}", media.id);
+            Some(Err(e)) => {
+                tracing::warn!("Thumbnail generation failed for media {}: {e:?}", media.id);
+            }
+            _ => {}
         }
 
         Ok(UploadOutcome::Created { media_id: media.id })

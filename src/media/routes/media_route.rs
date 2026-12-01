@@ -10,10 +10,11 @@ use crate::app::AppState;
 use crate::auth::middlewares::auth_middleware;
 use crate::config::get_max_chunk_bytes;
 use crate::media::handlers::{
-    check_hashes, delete_media, delete_media_permanently, download_chunk, download_zip,
-    empty_trash, favorite_media, get_media_detail, get_media_list, get_media_timeline,
-    get_on_this_day, get_places, get_preview, get_thumbnail, get_trash_list, prepare_zip,
-    restore_media, rotate_media, stream_media, unfavorite_media, upload_chunk,
+    check_hashes, delete_media, delete_media_permanently, dismiss_similar, download_chunk,
+    download_zip, empty_trash, favorite_media, get_media_detail, get_media_list,
+    get_media_timeline, get_on_this_day, get_places, get_preview, get_similar, get_thumbnail,
+    get_trash_list, prepare_zip, restore_media, rotate_media, stream_media, unfavorite_media,
+    upload_chunk,
 };
 
 pub fn media_routes(app_state: Arc<AppState>) -> Router {
@@ -27,6 +28,8 @@ pub fn media_routes(app_state: Arc<AppState>) -> Router {
         .route("/media/timeline", post(get_media_timeline))
         .route("/media/on-this-day", post(get_on_this_day))
         .route("/media/places", post(get_places))
+        .route("/media/similar", post(get_similar))
+        .route("/media/similar/dismiss", post(dismiss_similar))
         .route("/media/zip", post(prepare_zip))
         .route("/media/zip/{token}", get(download_zip))
         .route("/media/check-hashes", post(check_hashes))

@@ -8,6 +8,7 @@ pub mod on_this_day_dto;
 pub mod pagination_metadat_dto;
 pub mod places_dto;
 pub mod rotate_dto;
+pub mod similar_dto;
 pub mod upload_response_dto;
 pub mod zip_dto;
 
@@ -21,5 +22,6 @@ pub use on_this_day_dto::*;
 pub use pagination_metadat_dto::*;
 pub use places_dto::*;
 pub use rotate_dto::*;
+pub use similar_dto::*;
 pub use upload_response_dto::*;
 pub use zip_dto::*;

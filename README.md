@@ -49,6 +49,8 @@ PostgreSQL · jsonwebtoken · ffmpeg
 | `POST` | `/media/list` | List media with pagination |
 | `POST` | `/media/timeline` | The library's months, for jumping to a date: `{"sort"?, "favorites"?, "tz"?}` returns `{"months": [{"year", "month", "count", "offset"}]}` |
 | `POST` | `/media/places` | Every located item, newest first, for a map: `{"favorites"?, "media_type"?, "q"?}` returns `{"points": [{"id", "lat", "lng"}]}` |
+| `POST` | `/media/similar` | Groups of near-identical photos: `{"max_distance"?}` (0–16 bits, default 6) returns `{"groups": [{"suggested_keep", "items"}], "checked", "pending"}` |
+| `POST` | `/media/similar/dismiss` | Mark photos as not the same: `{"media_ids": [...]}` (2–100); their pairs aren't suggested again (`204`) |
 | `POST` | `/media/on-this-day` | Photos and videos taken on this day in earlier years: `{"date": "YYYY-MM-DD"}` (the client's today) returns `{"years": [{"year", "years_ago", "total", "items"}]}`, newest year first, at most 12 items per year |
 | `POST` | `/media/zip` | Prepare a zip download: `{"media_ids": [...]}` (≤ 10,000; trashed items allowed) or `{"album_id"}`, optional `"name"`; returns `201` with `{"token", "filename", "count"}` |
 | `GET` | `/media/zip/{token}` | Download the prepared zip (valid 15 minutes, for the same user) |
@@ -100,6 +102,15 @@ requesting that offset starts the list at that month. A month is taken from the 
 recorded (no time zone conversion), or else from the upload time in `tz`, an IANA zone name such
 as `"Asia/Kathmandu"` (default UTC; unknown zones are `400`). Items with no date at all form a
 month with `null` year and month.
+
+Similar photos are found by a 64-bit difference hash of each photo's upright thumbnail, made at
+upload (photos stored earlier are hashed once by a background pass at startup; `pending` counts
+those not done yet). Photos whose hashes differ in at most `max_distance` bits are grouped, linked
+transitively: around 4 finds re-saved or resized copies, around 10 also finds burst shots. Each
+group lists the suggested photo to keep first (most pixels, then largest file, then a favourite).
+Nearly featureless pictures (blank frames, plain skies, very smooth gradients) all fingerprint
+alike, so they are left out rather than grouped together.
+Comparing every pair takes about a second for 50,000 photos on a laptop.
 
 Rotating a photo stores the turn (`rotation` in lists and details, `cover_rotation` on albums,
 on top of the file's own EXIF orientation) and remakes its thumbnail; previews are made per
