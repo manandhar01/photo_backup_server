@@ -46,6 +46,9 @@ pub struct MediaMetadataModel {
     /// `original` (plays as stored), `converted` (a browser-friendly copy is
     /// streamed) or `failed` (the original is streamed).
     pub playback: Option<String>,
+    /// Apple's Live Photo content identifier, shared by a still and its clip.
+    #[serde(skip_serializing)]
+    pub content_identifier: Option<String>,
 
     pub created_at: Option<DateTime<Utc>>,
     pub updated_at: Option<DateTime<Utc>>,

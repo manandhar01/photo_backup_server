@@ -28,6 +28,10 @@ downloads, media metadata, thumbnails, and video streaming over a JSON API.
   animated preview when ffmpeg is built with `libwebp`, otherwise a still frame. Thumbnails made
   by older versions (lossless, ~150 KB) are converted in the background at startup
 - **Streaming**: stream videos instead of downloading them in full
+- **Live Photos**: an iPhone Live Photo's still and its short clip are uploaded as two files,
+  in either order, from the phone app or the web page. They're linked by the content identifier
+  Apple writes into both. The clip is then hidden from the library (the still gets
+  `live_video_id`), follows the still to the trash and back, and goes into zips with it
 - **Videos that play everywhere**: iPhone HEVC `.mov` videos play in Safari but often not in
   Chrome or Firefox. Each video is checked once in the background. Any video a browser might
   not play gets an H.264/AAC MP4 copy: re-encoded (at most 1080p) for HEVC and other codecs,
@@ -52,7 +56,7 @@ PostgreSQL · jsonwebtoken · ffmpeg
 | `GET` | `/auth/verify` | Check an access token |
 | `GET` | `/user/self` | Current user, with `is_admin` (whether the account is listed in `ADMIN_EMAILS`) |
 | `POST` | `/media` | Upload a chunk (multipart: `fileName`, `chunkNumber`, `totalChunks`, `chunk`, optional `uploadId`) |
-| `POST` | `/media/list` | List media with pagination |
+| `POST` | `/media/list` | List media with pagination. Live Photo clips are left out; their still has `live_video_id` |
 | `POST` | `/media/timeline` | The library's months, for jumping to a date: `{"sort"?, "favorites"?, "tz"?}` returns `{"months": [{"year", "month", "count", "offset"}]}` |
 | `POST` | `/media/places` | Every located item, newest first, for a map: `{"favorites"?, "media_type"?, "q"?}` returns `{"points": [{"id", "lat", "lng"}]}` |
 | `POST` | `/media/similar` | Groups of near-identical photos: `{"max_distance"?}` (0–16 bits, default 6) returns `{"groups": [{"suggested_keep", "items"}], "checked", "pending"}` |
@@ -61,7 +65,7 @@ PostgreSQL · jsonwebtoken · ffmpeg
 | `POST` | `/media/zip` | Prepare a zip download: `{"media_ids": [...]}` (≤ 10,000; trashed items allowed) or `{"album_id"}`, optional `"name"`; returns `201` with `{"token", "filename", "count"}` |
 | `GET` | `/media/zip/{token}` | Download the prepared zip (valid 15 minutes, for the same user) |
 | `POST` | `/media/check-hashes` | Which files are already backed up: `{"hashes": [sha256…]}` (≤ 500, lowercase hex) returns `{"existing": [{"hash", "media_id"}]}`. With `"include_removed": true` it also returns `"removed": [sha256…]`: files the user put in the trash or deleted for good and has no live copy of, so phones don't back them up again |
-| `GET` | `/media/{id}` | Media details and metadata |
+| `GET` | `/media/{id}` | Media details and metadata, including `live_video_id` for a Live Photo |
 | `DELETE` | `/media/{id}` | Move media to the trash (`204`). Files are kept until it is deleted for good |
 | `POST` | `/media/{id}/favorite` | Mark as a favourite (`204`, idempotent) |
 | `DELETE` | `/media/{id}/favorite` | Unmark as a favourite (`204`, idempotent) |

@@ -1,6 +1,7 @@
 pub mod cleanup_service;
 pub mod download_service;
 pub mod file_service;
+pub mod live_photo_service;
 pub mod location_service;
 pub mod media_metadata_service;
 pub mod media_service;
@@ -16,6 +17,7 @@ pub mod zip_service;
 pub use cleanup_service::*;
 pub use download_service::*;
 pub use file_service::*;
+pub use live_photo_service::*;
 pub use location_service::*;
 pub use media_metadata_service::*;
 pub use media_service::*;

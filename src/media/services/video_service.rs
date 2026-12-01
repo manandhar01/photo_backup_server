@@ -8,7 +8,7 @@ use tokio::process::Command;
 use crate::errors::app_error::AppError;
 use crate::media::{
     models::MediaMetadataModel,
-    services::{LocationService, ThumbnailService},
+    services::{LivePhotoService, LocationService, ThumbnailService, QUICKTIME_CONTENT_IDENTIFIER},
 };
 
 pub struct VideoService {}
@@ -24,6 +24,14 @@ impl VideoService {
                 }
 
                 if let Some(tags) = &info.format.tags {
+                    if let Some(id) = tags
+                        .extra
+                        .get(QUICKTIME_CONTENT_IDENTIFIER)
+                        .and_then(|v| v.as_str())
+                        .and_then(LivePhotoService::clean)
+                    {
+                        metadata.content_identifier = Some(id);
+                    }
                     if let Some((lat, lon)) = LocationService::from_video_tags(&tags.extra) {
                         metadata.latitude = Some(lat);
                         metadata.longitude = Some(lon);

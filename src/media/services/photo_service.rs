@@ -15,7 +15,7 @@ use std::{
 use crate::errors::app_error::AppError;
 use crate::media::{
     models::MediaMetadataModel,
-    services::{LocationService, ThumbnailService, VideoService, THUMBNAIL_SIZE},
+    services::{LivePhotoService, LocationService, ThumbnailService, VideoService, THUMBNAIL_SIZE},
 };
 
 /// Longest edge of a generated preview.
@@ -95,6 +95,12 @@ impl PhotoService {
                         Tag::ApertureValue => {
                             metadata.aperture =
                                 Some(field.display_value().with_unit(&exif).to_string());
+                        }
+                        Tag::MakerNote => {
+                            if let exif::Value::Undefined(note, _) = &field.value {
+                                metadata.content_identifier =
+                                    LivePhotoService::content_identifier_from_makernote(note);
+                            }
                         }
                         Tag::DateTimeOriginal | Tag::DateTime => {
                             let dt_str = field.display_value().to_string();

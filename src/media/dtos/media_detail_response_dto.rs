@@ -22,6 +22,8 @@ pub struct MediaDetailResponseDto {
     pub favorited_at: Option<DateTime<Utc>>,
     /// Clockwise degrees the user turned a photo by.
     pub rotation: i16,
+    /// Photos: the clip of this Live Photo (stream it to play the motion).
+    pub live_video_id: Option<i32>,
     pub created_by: Option<i32>,
     pub updated_by: Option<i32>,
     pub metadata: Option<MediaMetadataModel>,
@@ -52,6 +54,7 @@ impl From<(MediaModel, Option<MediaMetadataModel>, Vec<AlbumRefDto>)> for MediaD
             trashed_at: media.trashed_at,
             favorited_at: media.favorited_at,
             rotation: media.rotation,
+            live_video_id: media.live_video_id,
             created_by: media.created_by,
             updated_by: media.updated_by,
             metadata,

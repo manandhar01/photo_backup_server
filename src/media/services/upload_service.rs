@@ -13,8 +13,8 @@ use crate::media::{
     enums::media_type_enum::MediaTypeEnum,
     models::MediaMetadataModel,
     services::{
-        FileService, MediaMetadataService, MediaService, PhotoService, SimilarService,
-        TrashService, VideoService, THUMBNAIL_SIZE,
+        FileService, LivePhotoService, MediaMetadataService, MediaService, PhotoService,
+        SimilarService, TrashService, VideoService, THUMBNAIL_SIZE,
     },
 };
 use crate::storage::services::{DiskService, IntegrityService};
@@ -344,6 +344,11 @@ impl UploadService {
 
         if let Err(e) = MediaMetadataService::create_metadata(&state.db, &media, &metadata).await {
             tracing::error!("Failed to save metadata for media {}: {e}", media.id);
+        } else if let Some(id) = &metadata.content_identifier {
+            // The other half of a Live Photo may already be here.
+            if let Err(e) = LivePhotoService::pair(&state.db, &media, id).await {
+                tracing::warn!("Couldn't link Live Photo {}: {e:?}", media.id);
+            }
         }
 
         let thumbnail_path = FileService::thumbnail_path(&state.upload_dir, user, file_name)?;

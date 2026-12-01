@@ -161,6 +161,7 @@ impl MediaService {
                from media a
                left join media_metadata b on a.id = b.media_id and b.deleted_at is null
                where a.deleted_at is null and a.trashed_at is null and a.user_id = $1
+                 and a.live_photo_id is null
                  and (not $5 or a.favorited_at is not null)
                  and ($6::int is null or exists (
                      select 1 from album_media am where am.album_id = $6 and am.media_id = a.id))
@@ -198,6 +199,7 @@ impl MediaService {
             r#"select count(*) from media a
                left join media_metadata b on a.id = b.media_id and b.deleted_at is null
                where a.deleted_at is null and a.trashed_at is null and a.user_id = $1
+                 and a.live_photo_id is null
                  and (not $2 or a.favorited_at is not null)
                  and ($3::int is null or exists (
                      select 1 from album_media am where am.album_id = $3 and am.media_id = a.id))
@@ -282,6 +284,7 @@ impl MediaService {
                    from media a
                    left join media_metadata b on a.id = b.media_id and b.deleted_at is null
                    where a.deleted_at is null and a.trashed_at is null and a.user_id = $1
+                 and a.live_photo_id is null
                      and (not $3 or a.favorited_at is not null)
                      and ($4::int is null or exists (
                          select 1 from album_media am where am.album_id = $4 and am.media_id = a.id))
@@ -349,6 +352,7 @@ impl MediaService {
                from media a
                join media_metadata b on a.id = b.media_id and b.deleted_at is null
                where a.deleted_at is null and a.trashed_at is null and a.user_id = $1
+                 and a.live_photo_id is null
                  and b.latitude is not null and b.longitude is not null
                  and (not $2 or a.favorited_at is not null)
                  and ($3::int is null or a.media_type = $3)
@@ -388,12 +392,13 @@ impl MediaService {
             r#"select a.id as "id!", a.uuid as "uuid!", a.user_id as "user_id!",
                       a.filename as "filename!", a.filepath as "filepath!",
                       a.media_type as "media_type!", a.created_at, a.updated_at, a.deleted_at,
-                      a.trashed_at, a.favorited_at, a.rotation as "rotation!", a.created_by,
-                      a.updated_by,
+                      a.trashed_at, a.favorited_at, a.rotation as "rotation!", a.live_video_id,
+                      a.live_photo_id, a.created_by, a.updated_by,
                       to_jsonb(b) as media_metadata
                from media a
                left join media_metadata b on a.id = b.media_id and b.deleted_at is null
                where a.deleted_at is null and a.trashed_at is null and a.user_id = $1
+                 and a.live_photo_id is null
                  and a.id = any($2::int[])"#,
             user_id,
             ids
@@ -424,6 +429,7 @@ impl MediaService {
                    from media a
                    join media_metadata b on a.id = b.media_id and b.deleted_at is null
                    where a.deleted_at is null and a.trashed_at is null and a.user_id = $1
+                 and a.live_photo_id is null
                      and b.taken_at is not null
                      and extract(year from b.taken_at)::int < $2::int
                      and ((extract(month from b.taken_at)::int = $3::int

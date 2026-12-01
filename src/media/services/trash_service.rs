@@ -27,30 +27,49 @@ pub struct TrashService {}
 
 impl TrashService {
     /// Moves live media to the trash. Returns false if it was not live (already
-    /// trashed, deleted, missing or someone else's).
+    /// trashed, deleted, missing or someone else's). A Live Photo's clip goes
+    /// with it.
     pub async fn move_to_trash(
         pool: &sqlx::PgPool,
         id: i32,
         user_id: i32,
     ) -> Result<bool, sqlx::Error> {
         let actor_id = AuthService::id();
+        let mut tx = pool.begin().await?;
 
-        let result = sqlx::query!(
+        let trashed = sqlx::query!(
             r#"update media set trashed_at = now(), updated_at = now(), updated_by = $3
-               where id = $1 and user_id = $2 and deleted_at is null and trashed_at is null"#,
+               where id = $1 and user_id = $2 and deleted_at is null and trashed_at is null
+               returning trashed_at"#,
             id,
             user_id,
             actor_id
         )
-        .execute(pool)
+        .fetch_optional(&mut *tx)
         .await?;
 
-        Ok(result.rows_affected() == 1)
+        let Some(row) = trashed else {
+            return Ok(false);
+        };
+        sqlx::query!(
+            r#"update media set trashed_at = $2, updated_at = now(), updated_by = $3
+               where live_photo_id = $1 and deleted_at is null and trashed_at is null"#,
+            id,
+            row.trashed_at,
+            actor_id
+        )
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+
+        Ok(true)
     }
 
     /// Takes media out of the trash. Returns false if it was not in the trash.
+    /// A Live Photo's clip comes back with it.
     pub async fn restore(pool: &sqlx::PgPool, id: i32, user_id: i32) -> Result<bool, sqlx::Error> {
         let actor_id = AuthService::id();
+        let mut tx = pool.begin().await?;
 
         let result = sqlx::query!(
             r#"update media set trashed_at = null, updated_at = now(), updated_by = $3
@@ -59,10 +78,23 @@ impl TrashService {
             user_id,
             actor_id
         )
-        .execute(pool)
+        .execute(&mut *tx)
         .await?;
 
-        Ok(result.rows_affected() == 1)
+        if result.rows_affected() != 1 {
+            return Ok(false);
+        }
+        sqlx::query!(
+            r#"update media set trashed_at = null, updated_at = now(), updated_by = $2
+               where live_photo_id = $1 and deleted_at is null and trashed_at is not null"#,
+            id,
+            actor_id
+        )
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+
+        Ok(true)
     }
 
     pub async fn list(
@@ -79,6 +111,7 @@ impl TrashService {
                from media a
                left join media_metadata b on a.id = b.media_id and b.deleted_at is null
                where a.user_id = $1 and a.deleted_at is null and a.trashed_at is not null
+                 and a.live_photo_id is null
                order by a.trashed_at desc, a.id desc
                limit $2 offset $3"#,
             user_id,
@@ -90,7 +123,8 @@ impl TrashService {
 
         let total = sqlx::query_scalar!(
             r#"select count(*) from media
-               where user_id = $1 and deleted_at is null and trashed_at is not null"#,
+               where user_id = $1 and deleted_at is null and trashed_at is not null
+                 and live_photo_id is null"#,
             user_id
         )
         .fetch_one(pool)
@@ -118,25 +152,29 @@ impl TrashService {
     ) -> Result<bool, AppError> {
         let actor_id = AuthService::id();
 
-        let media = sqlx::query_as!(
+        // The item and, for a Live Photo, its clip.
+        let deleted = sqlx::query_as!(
             MediaModel,
             r#"update media set deleted_at = now(), updated_at = now(), updated_by = $3
-               where id = $1 and user_id = $2 and deleted_at is null and trashed_at is not null
+               where user_id = $2 and deleted_at is null and trashed_at is not null
+                 and (id = $1 or (live_photo_id = $1 and exists (
+                     select 1 from media p where p.id = $1 and p.user_id = $2
+                       and p.deleted_at is null and p.trashed_at is not null)))
                returning *"#,
             id,
             user.id,
             actor_id
         )
-        .fetch_optional(pool)
+        .fetch_all(pool)
         .await?;
 
-        match media {
-            Some(media) => {
-                Self::remove_files(upload_dir, user, &media).await;
-                Ok(true)
-            }
-            None => Ok(false),
+        if !deleted.iter().any(|m| m.id == id) {
+            return Ok(false);
         }
+        for media in &deleted {
+            Self::remove_files(upload_dir, user, media).await;
+        }
+        Ok(true)
     }
 
     /// Permanently deletes everything in the user's trash. Returns how many items.

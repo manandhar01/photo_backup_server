@@ -42,6 +42,11 @@ pub struct MediaListRow {
     pub favorited_at: Option<DateTime<Utc>>,
     /// Clockwise degrees the user turned a photo by.
     pub rotation: i16,
+    /// Photos: the clip of this Live Photo (stream it to play the motion).
+    pub live_video_id: Option<i32>,
+    #[serde(skip_serializing)]
+    #[allow(dead_code)] // listed clips are never linked; here so `a.*` maps
+    pub live_photo_id: Option<i32>,
     pub created_by: Option<i32>,
     pub updated_by: Option<i32>,
 
