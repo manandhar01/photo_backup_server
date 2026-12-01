@@ -77,7 +77,10 @@ PostgreSQL · jsonwebtoken · ffmpeg
 All `/media`, `/albums`, `/storage` and `/user` routes need an access token. Media routes only return the caller's own
 media; anything else is `404`. `/media/list` takes `limit` (1–100, default 20), `offset` and `sort`:
 `"taken"` (default, newest capture date first, using upload time when a file has no date) or
-`"uploaded"` (newest uploads first), and `"favorites": true` to list only favourites. Media details
+`"uploaded"` (newest uploads first), and `"favorites": true` to list only favourites,
+`"media_type": "photo"` or `"video"` to list only one kind, and `"q"` (up to 100 characters) to
+search: every word must appear, ignoring case, in the original file name or the camera make or
+model. `/media/timeline` and the album endpoints take the same filters. Media details
 include `favorited_at` and the `albums` the item is in. Albums only show and count media in the
 library: trashed items reappear when restored, and an album's cover is the chosen item or else
 the most recently added one. Trashed media is left out of `/media/list` and

@@ -2949,3 +2949,118 @@ async fn timeline_lists_months_with_list_offsets(pool: PgPool) {
         StatusCode::UNAUTHORIZED
     );
 }
+
+// ---------------------------------------------------------------- filters
+
+#[sqlx::test(migrations = "./migrations")]
+async fn list_filters_by_type_and_text(pool: PgPool) {
+    let app = test_app(pool.clone());
+    let (alice, _) = app.user("alice").await;
+
+    let mut ids = Vec::new();
+    for (i, name) in ["Beach_Day.png", "garden.png", "snow 100%.png"]
+        .iter()
+        .enumerate()
+    {
+        ids.push(
+            app.upload_one(&alice, name, &png_variant(i as u8 * 70 + 5))
+                .await["media_id"]
+                .as_i64()
+                .unwrap(),
+        );
+    }
+    let (beach, garden, snow) = (ids[0], ids[1], ids[2]);
+
+    // garden is a "video", snow was shot on a Canon.
+    sqlx::query("update media set media_type = 2 where id = $1")
+        .bind(garden as i32)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "update media_metadata set camera_make = 'Canon', camera_model = 'EOS R6' where media_id = $1",
+    )
+    .bind(snow as i32)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let list = |body: Value| {
+        let app = &app;
+        let alice = alice.clone();
+        async move {
+            let res = app
+                .json(Method::POST, "/media/list", &alice, Some(body.clone()))
+                .await;
+            assert_eq!(res.status, StatusCode::OK, "{body}: {:?}", res.json());
+            let json = res.json();
+            let mut ids = TestApp::ids(&json);
+            ids.sort();
+            assert_eq!(
+                json["pagination"]["total"].as_i64().unwrap(),
+                ids.len() as i64,
+                "{body}: total"
+            );
+            ids
+        }
+    };
+
+    assert_eq!(list(json!({})).await, vec![beach, garden, snow]);
+    assert_eq!(
+        list(json!({ "media_type": "photo" })).await,
+        vec![beach, snow]
+    );
+    assert_eq!(list(json!({ "media_type": "video" })).await, vec![garden]);
+
+    // Case-insensitive; every word must match somewhere.
+    assert_eq!(list(json!({ "q": "beach" })).await, vec![beach]);
+    assert_eq!(list(json!({ "q": "  DAY  " })).await, vec![beach]);
+    assert_eq!(list(json!({ "q": "canon r6" })).await, vec![snow]);
+    assert_eq!(list(json!({ "q": "canon beach" })).await, Vec::<i64>::new());
+    assert_eq!(list(json!({ "q": "" })).await, vec![beach, garden, snow]);
+    assert_eq!(
+        list(json!({ "q": "png", "media_type": "photo" })).await,
+        vec![beach, snow]
+    );
+
+    // LIKE wildcards are literal.
+    assert_eq!(list(json!({ "q": "%" })).await, vec![snow]);
+    assert_eq!(list(json!({ "q": "_" })).await, vec![beach]);
+    assert_eq!(list(json!({ "q": "b%h" })).await, Vec::<i64>::new());
+
+    // The timeline counts the same items.
+    let res = app
+        .json(
+            Method::POST,
+            "/media/timeline",
+            &alice,
+            Some(json!({ "media_type": "photo", "q": "png" })),
+        )
+        .await;
+    assert_eq!(res.status, StatusCode::OK);
+    let counted: i64 = res.json()["months"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["count"].as_i64().unwrap())
+        .sum();
+    assert_eq!(counted, 2);
+
+    // Bad input.
+    for (uri, body) in [
+        ("/media/list", json!({ "q": "x".repeat(101) })),
+        ("/media/timeline", json!({ "q": "x".repeat(101) })),
+    ] {
+        let res = app.json(Method::POST, uri, &alice, Some(body)).await;
+        assert_eq!(res.status, StatusCode::BAD_REQUEST, "{uri}");
+    }
+    let res = app
+        .json(
+            Method::POST,
+            "/media/list",
+            &alice,
+            Some(json!({ "media_type": "audio" })),
+        )
+        .await;
+    assert!(res.status.is_client_error(), "{}", res.status);
+}
