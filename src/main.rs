@@ -11,6 +11,7 @@ mod app;
 mod auth;
 mod backup;
 mod config;
+mod device;
 mod errors;
 mod media;
 mod storage;

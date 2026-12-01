@@ -10,9 +10,12 @@ use crate::album::routes::album_routes;
 use crate::auth::routes::auth_routes;
 use crate::backup::services::{BackupConfig, BackupService};
 use crate::config::{
-    get_backup_config, get_frontend_origins, get_integrity_scan_interval, get_min_free_bytes,
-    get_trash_retention_days, get_upload_dir, get_upload_temp_ttl, get_video_conversion_enabled,
+    get_admin_emails, get_backup_config, get_frontend_origins, get_integrity_scan_interval,
+    get_min_free_bytes, get_trash_retention_days, get_upload_dir, get_upload_temp_ttl,
+    get_video_conversion_enabled,
 };
+use crate::device::routes::device_routes;
+use crate::errors::app_error::AppError;
 use crate::media::routes::media_routes;
 use crate::media::services::{
     CleanupService, LocationService, PlaybackQueue, PlaybackService, SimilarService,
@@ -20,7 +23,7 @@ use crate::media::services::{
 };
 use crate::storage::{routes::storage_routes, services::IntegrityService};
 use crate::test::routes::test_routes;
-use crate::user::routes::user_routes;
+use crate::user::{models::UserModel, routes::user_routes};
 
 #[derive(Debug, Clone)]
 pub struct AppState {
@@ -36,6 +39,22 @@ pub struct AppState {
     pub backup: Option<BackupConfig>,
     /// Wakes the background video converter (see PlaybackService).
     pub playback: PlaybackQueue,
+    /// Lowercase emails of admin accounts (ADMIN_EMAILS).
+    pub admin_emails: Vec<String>,
+}
+
+impl AppState {
+    pub fn is_admin(&self, user: &UserModel) -> bool {
+        self.admin_emails.contains(&user.email.to_lowercase())
+    }
+
+    pub fn ensure_admin(&self, user: &UserModel) -> Result<(), AppError> {
+        if self.is_admin(user) {
+            Ok(())
+        } else {
+            Err(AppError::Forbidden("Only an admin can see this".into()))
+        }
+    }
 }
 
 pub async fn create_app() -> Router {
@@ -63,7 +82,11 @@ pub async fn create_app() -> Router {
         integrity_scan_interval: get_integrity_scan_interval(),
         backup: get_backup_config(),
         playback: PlaybackQueue::default(),
+        admin_emails: get_admin_emails(),
     });
+    if state.admin_emails.is_empty() {
+        tracing::info!("ADMIN_EMAILS is not set: nobody can see the family backup overview");
+    }
 
     // Must run before a scan can start, or a scan stopped by the last
     // shutdown would block new ones forever.
@@ -125,6 +148,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .merge(user_routes(state.clone()))
         .merge(media_routes(state.clone()))
         .merge(album_routes(state.clone()))
+        .merge(device_routes(state.clone()))
         .merge(storage_routes(state))
 }
 

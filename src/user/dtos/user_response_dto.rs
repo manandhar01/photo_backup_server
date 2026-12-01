@@ -10,6 +10,8 @@ pub struct UserResponseDto {
     pub uuid: Uuid,
     pub email: String,
     pub username: String,
+    /// Whether this account can see the admin pages (ADMIN_EMAILS).
+    pub is_admin: bool,
     pub created_at: Option<DateTime<Utc>>,
     pub updated_at: Option<DateTime<Utc>>,
     pub deleted_at: Option<DateTime<Utc>>,
@@ -24,6 +26,7 @@ impl From<UserModel> for UserResponseDto {
             uuid: user.uuid,
             email: user.email,
             username: user.username,
+            is_admin: false,
             created_at: user.created_at,
             updated_at: user.updated_at,
             deleted_at: user.deleted_at,
