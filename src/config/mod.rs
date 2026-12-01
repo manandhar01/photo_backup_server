@@ -18,10 +18,15 @@ pub fn get_access_token_expiry() -> i64 {
         .unwrap_or(default_value)
 }
 
+/// 90 days. Each refresh issues a new refresh token (the old one can't be
+/// used again), so this is how long a device can go without connecting —
+/// e.g. a phone that backs up in the background — before signing in again.
+const DEFAULT_REFRESH_TOKEN_SECONDS: i64 = 90 * 24 * 60 * 60;
+
 pub fn get_refresh_token_expiry() -> i64 {
     dotenv().ok();
 
-    let default_value = 2 * 24 * 60 * 60;
+    let default_value = DEFAULT_REFRESH_TOKEN_SECONDS;
 
     env::var("JWT_REFRESH_VALIDITY")
         .unwrap_or_else(|_| format!("{default_value}"))
@@ -157,5 +162,10 @@ mod tests {
         env::set_var("JWT_REFRESH_VALIDITY", "12345");
         assert_eq!(get_refresh_token_expiry(), 12345);
         assert_eq!(get_access_token_expiry(), 60);
+    }
+
+    #[test]
+    fn refresh_tokens_last_90_days_by_default() {
+        assert_eq!(DEFAULT_REFRESH_TOKEN_SECONDS, 7_776_000);
     }
 }
