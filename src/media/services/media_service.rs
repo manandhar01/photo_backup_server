@@ -4,7 +4,7 @@ use crate::auth::services::AuthService;
 use crate::errors::app_error::AppError;
 use crate::media::{
     dtos::{
-        ExistingHashDto, MediaListPayloadDto, MediaListResponseDto, MediaListRow,
+        ExistingHashDto, MediaKind, MediaListPayloadDto, MediaListResponseDto, MediaListRow,
         MediaTimelinePayloadDto, MediaTimelineResponseDto, PaginationMetadataDto, TimelineMonthDto,
     },
     models::MediaModel,
@@ -13,6 +13,47 @@ use crate::user::models::UserModel;
 
 const DEFAULT_PAGE_SIZE: i64 = 20;
 const MAX_PAGE_SIZE: i64 = 100;
+const MAX_QUERY_CHARS: usize = 100;
+
+/// Narrows the library beyond the owner (and album): bound into each list
+/// query so /media/list, its total and /media/timeline agree.
+pub struct MediaFilter {
+    pub favorites: bool,
+    /// `media.media_type`, or any.
+    pub media_type: Option<i32>,
+    /// ILIKE patterns that must all match the item's searchable text.
+    pub patterns: Vec<String>,
+}
+
+impl MediaFilter {
+    pub fn new(
+        favorites: bool,
+        media_type: Option<MediaKind>,
+        q: Option<&str>,
+    ) -> Result<Self, AppError> {
+        let q = q.unwrap_or("").trim();
+        if q.chars().count() > MAX_QUERY_CHARS {
+            return Err(AppError::BadRequest(format!(
+                "q must be at most {MAX_QUERY_CHARS} characters"
+            )));
+        }
+
+        Ok(Self {
+            favorites,
+            media_type: media_type.map(MediaKind::as_i32),
+            patterns: q
+                .split_whitespace()
+                .map(|word| {
+                    let escaped = word
+                        .replace('\\', "\\\\")
+                        .replace('%', "\\%")
+                        .replace('_', "\\_");
+                    format!("%{escaped}%")
+                })
+                .collect(),
+        })
+    }
+}
 
 pub struct MediaService {}
 
@@ -70,6 +111,7 @@ impl MediaService {
         album_id: Option<i32>,
     ) -> Result<MediaListResponseDto, AppError> {
         let (limit, offset) = Self::validate_page(payload.limit, payload.offset)?;
+        let filter = MediaFilter::new(payload.favorites, payload.media_type, payload.q.as_deref())?;
 
         let media = sqlx::query_as!(
             MediaListRow,
@@ -82,6 +124,11 @@ impl MediaService {
                  and (not $5 or a.favorited_at is not null)
                  and ($6::int is null or exists (
                      select 1 from album_media am where am.album_id = $6 and am.media_id = a.id))
+                 and ($7::int is null or a.media_type = $7)
+                 and not exists (
+                     select 1 from unnest($8::text[]) p
+                     where concat_ws(' ', coalesce(b.original_filename, a.filename), b.camera_make, b.camera_model)
+                           not ilike p)
                order by
                    case when $4 = 'uploaded' then a.created_at
                         else coalesce(b.taken_at at time zone 'UTC', a.created_at) end desc nulls last,
@@ -91,21 +138,31 @@ impl MediaService {
             limit,
             offset,
             payload.sort.as_str(),
-            payload.favorites,
-            album_id
+            filter.favorites,
+            album_id,
+            filter.media_type,
+            &filter.patterns
         )
         .fetch_all(pool)
         .await?;
 
         let total = sqlx::query_scalar!(
             r#"select count(*) from media a
+               left join media_metadata b on a.id = b.media_id and b.deleted_at is null
                where a.deleted_at is null and a.trashed_at is null and a.user_id = $1
                  and (not $2 or a.favorited_at is not null)
                  and ($3::int is null or exists (
-                     select 1 from album_media am where am.album_id = $3 and am.media_id = a.id))"#,
+                     select 1 from album_media am where am.album_id = $3 and am.media_id = a.id))
+                 and ($4::int is null or a.media_type = $4)
+                 and not exists (
+                     select 1 from unnest($5::text[]) p
+                     where concat_ws(' ', coalesce(b.original_filename, a.filename), b.camera_make, b.camera_model)
+                           not ilike p)"#,
             user_id,
-            payload.favorites,
-            album_id
+            filter.favorites,
+            album_id,
+            filter.media_type,
+            &filter.patterns
         )
         .fetch_one(pool)
         .await?
@@ -136,6 +193,7 @@ impl MediaService {
         album_id: Option<i32>,
     ) -> Result<MediaTimelineResponseDto, AppError> {
         let tz = payload.tz.as_deref().unwrap_or("UTC");
+        let filter = MediaFilter::new(payload.favorites, payload.media_type, payload.q.as_deref())?;
 
         let known = sqlx::query_scalar!(
             r#"select exists(select 1 from pg_timezone_names where name = $1) as "known!""#,
@@ -166,6 +224,11 @@ impl MediaService {
                      and (not $3 or a.favorited_at is not null)
                      and ($4::int is null or exists (
                          select 1 from album_media am where am.album_id = $4 and am.media_id = a.id))
+                     and ($6::int is null or a.media_type = $6)
+                     and not exists (
+                         select 1 from unnest($7::text[]) p
+                         where concat_ws(' ', coalesce(b.original_filename, a.filename), b.camera_make, b.camera_model)
+                               not ilike p)
                )
                select extract(year from local)::int as year,
                       extract(month from local)::int as month,
@@ -176,9 +239,11 @@ impl MediaService {
                order by 4"#,
             user_id,
             payload.sort.as_str(),
-            payload.favorites,
+            filter.favorites,
             album_id,
-            tz
+            tz,
+            filter.media_type,
+            &filter.patterns
         )
         .fetch_all(pool)
         .await?;

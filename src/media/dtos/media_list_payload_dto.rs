@@ -1,5 +1,7 @@
 use serde::Deserialize;
 
+use crate::media::enums::media_type_enum::MediaTypeEnum;
+
 #[derive(Deserialize, Debug, Clone, Copy, Default, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum MediaSort {
@@ -20,6 +22,24 @@ impl MediaSort {
     }
 }
 
+/// Only photos or only videos.
+#[derive(Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum MediaKind {
+    Photo,
+    Video,
+}
+
+impl MediaKind {
+    /// The `media.media_type` value.
+    pub fn as_i32(self) -> i32 {
+        match self {
+            MediaKind::Photo => MediaTypeEnum::Photo as i32,
+            MediaKind::Video => MediaTypeEnum::Video as i32,
+        }
+    }
+}
+
 #[derive(Deserialize)]
 pub struct TrashListPayloadDto {
     pub limit: Option<i64>,
@@ -35,4 +55,7 @@ pub struct MediaListPayloadDto {
     /// Only favourites.
     #[serde(default)]
     pub favorites: bool,
+    pub media_type: Option<MediaKind>,
+    /// Words that must all appear in the file name or camera make/model.
+    pub q: Option<String>,
 }
