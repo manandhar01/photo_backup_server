@@ -35,6 +35,13 @@ pub struct MediaMetadataModel {
     #[serde(skip_serializing)]
     #[allow(dead_code)] // only written by queries; here so `select *` maps
     pub location_checked_at: Option<DateTime<Utc>>,
+    /// Difference hash of the upright thumbnail, for finding similar photos.
+    #[serde(skip_serializing)]
+    #[allow(dead_code)] // read by SimilarService's own queries
+    pub dhash: Option<i64>,
+    #[serde(skip_serializing)]
+    #[allow(dead_code)] // only written by queries; here so `select *` maps
+    pub dhash_checked_at: Option<DateTime<Utc>>,
 
     pub created_at: Option<DateTime<Utc>>,
     pub updated_at: Option<DateTime<Utc>>,

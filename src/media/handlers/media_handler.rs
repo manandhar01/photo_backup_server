@@ -12,18 +12,19 @@ use crate::app::AppState;
 use crate::errors::app_error::AppError;
 use crate::media::{
     dtos::{
-        CheckHashesPayloadDto, CheckHashesResponseDto, EmptyTrashResponseDto,
-        MediaDetailResponseDto, MediaDownloadPayloadDto, MediaListPayloadDto, MediaListResponseDto,
-        MediaTimelinePayloadDto, MediaTimelineResponseDto, OnThisDayPayloadDto,
-        OnThisDayResponseDto, PlacesPayloadDto, PlacesResponseDto, RotatePayloadDto,
-        RotateResponseDto, TrashListPayloadDto, TrashListResponseDto, UploadResponseDto,
+        CheckHashesPayloadDto, CheckHashesResponseDto, DismissSimilarPayloadDto,
+        EmptyTrashResponseDto, MediaDetailResponseDto, MediaDownloadPayloadDto,
+        MediaListPayloadDto, MediaListResponseDto, MediaTimelinePayloadDto,
+        MediaTimelineResponseDto, OnThisDayPayloadDto, OnThisDayResponseDto, PlacesPayloadDto,
+        PlacesResponseDto, RotatePayloadDto, RotateResponseDto, SimilarPayloadDto,
+        SimilarResponseDto, TrashListPayloadDto, TrashListResponseDto, UploadResponseDto,
         ZipPayloadDto, ZipPreparedDto, MAX_HASHES_PER_REQUEST,
     },
     enums::media_type_enum::MediaTypeEnum,
     models::{MediaMetadataModel, MediaModel},
     services::{
         DownloadService, FileService, MediaMetadataService, MediaService, PhotoService,
-        ThumbnailService, TrashService, UploadService, ZipService,
+        SimilarService, ThumbnailService, TrashService, UploadService, ZipService,
     },
 };
 use crate::user::models::UserModel;
@@ -252,6 +253,27 @@ pub async fn download_zip(
     Path(token): Path<String>,
 ) -> Result<Response, AppError> {
     ZipService::download(&state.db, user.id, &token).await
+}
+
+/// Groups of near-identical photos, for keeping one of each.
+pub async fn get_similar(
+    State(state): State<Arc<AppState>>,
+    Extension(user): Extension<UserModel>,
+    Json(payload): Json<SimilarPayloadDto>,
+) -> Result<Json<SimilarResponseDto>, AppError> {
+    Ok(Json(
+        SimilarService::groups(&state.db, user.id, payload.max_distance).await?,
+    ))
+}
+
+/// "These aren't the same photo": their pairs aren't suggested again.
+pub async fn dismiss_similar(
+    State(state): State<Arc<AppState>>,
+    Extension(user): Extension<UserModel>,
+    Json(payload): Json<DismissSimilarPayloadDto>,
+) -> Result<StatusCode, AppError> {
+    SimilarService::dismiss(&state.db, user.id, &payload.media_ids).await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 pub async fn get_media_detail(

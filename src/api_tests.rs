@@ -3876,3 +3876,187 @@ async fn rotating_turns_thumbnails_and_previews_not_originals(pool: PgPool) {
     );
     assert_eq!(previews(app.upload_dir.path()), 0);
 }
+
+// ---------------------------------------------------------------- similar photos
+
+fn encode(img: &image::DynamicImage, format: image::ImageFormat) -> Vec<u8> {
+    let mut out = std::io::Cursor::new(Vec::new());
+    img.write_to(&mut out, format).unwrap();
+    out.into_inner()
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn similar_photos_are_grouped_and_can_be_dismissed(pool: PgPool) {
+    let app = test_app(pool.clone());
+    let (alice, _) = app.user("alice").await;
+    let (bob, _) = app.user("bob").await;
+
+    let scene = image::DynamicImage::ImageRgb8(image::RgbImage::from_fn(400, 300, |x, y| {
+        image::Rgb([(x * 255 / 400) as u8, (y * 255 / 300) as u8, 90])
+    }));
+    // A smaller JPEG copy, and the same scene with a small mark on it.
+    let smaller = scene.resize(200, 150, image::imageops::FilterType::Lanczos3);
+    let mut marked = scene.to_rgb8();
+    for x in 10..30 {
+        for y in 10..30 {
+            marked.put_pixel(x, y, image::Rgb([255, 255, 255]));
+        }
+    }
+    let other = image::DynamicImage::ImageRgb8(image::RgbImage::from_fn(400, 300, |x, y| {
+        image::Rgb([
+            ((x * 7 + y * 13) % 256) as u8,
+            (255 - y * 255 / 300) as u8,
+            (x % 64 * 4) as u8,
+        ])
+    }));
+
+    let upload = |name: &'static str, data: Vec<u8>| {
+        let app = &app;
+        let alice = alice.clone();
+        async move {
+            app.upload_one(&alice, name, &data).await["media_id"]
+                .as_i64()
+                .unwrap()
+        }
+    };
+    let original = upload("scene.png", encode(&scene, image::ImageFormat::Png)).await;
+    let copy = upload(
+        "scene-small.jpg",
+        encode(&smaller, image::ImageFormat::Jpeg),
+    )
+    .await;
+    let edited = upload(
+        "scene-marked.png",
+        encode(
+            &image::DynamicImage::ImageRgb8(marked),
+            image::ImageFormat::Png,
+        ),
+    )
+    .await;
+    let unrelated = upload("other.png", encode(&other, image::ImageFormat::Png)).await;
+
+    let similar = |token: String, body: Value| {
+        let app = &app;
+        async move {
+            let res = app
+                .json(Method::POST, "/media/similar", &token, Some(body))
+                .await;
+            assert_eq!(res.status, StatusCode::OK, "{:?}", res.json());
+            res.json()
+        }
+    };
+    let ids = |group: &Value| {
+        let mut ids: Vec<i64> = group["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|i| i["id"].as_i64().unwrap())
+            .collect();
+        ids.sort();
+        ids
+    };
+
+    // Hashed at upload: nothing pending; the three versions form a group.
+    let body = similar(alice.clone(), json!({})).await;
+    assert_eq!(body["pending"], 0);
+    assert_eq!(body["checked"], 4);
+    let groups = body["groups"].as_array().unwrap();
+    assert_eq!(groups.len(), 1, "{body}");
+    assert_eq!(ids(&groups[0]), vec![original, copy, edited]);
+    assert!(!ids(&groups[0]).contains(&unrelated));
+    // A full-size one is suggested (not the small copy), and listed first.
+    let keep = groups[0]["suggested_keep"].as_i64().unwrap();
+    assert!(keep == original || keep == edited, "{keep}");
+    assert_eq!(groups[0]["items"][0]["id"], keep);
+    assert_eq!(groups[0]["items"][2]["id"], copy, "smallest last");
+    assert!(similar(bob.clone(), json!({})).await["groups"]
+        .as_array()
+        .unwrap()
+        .is_empty());
+
+    // Photos stored before hashing get hashed by the background pass, upright
+    // even when the user has turned them.
+    let res = app
+        .json(
+            Method::POST,
+            &format!("/media/{copy}/rotate"),
+            &alice,
+            Some(json!({ "by": 90 })),
+        )
+        .await;
+    assert_eq!(res.status, StatusCode::OK);
+    sqlx::query("update media_metadata set dhash = null, dhash_checked_at = null")
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(similar(alice.clone(), json!({})).await["pending"], 4);
+    let hashed = crate::media::services::SimilarService::backfill(&pool, app.upload_dir.path())
+        .await
+        .unwrap();
+    assert_eq!(hashed, 4);
+    let body = similar(alice.clone(), json!({})).await;
+    assert_eq!(ids(&body["groups"][0]), vec![original, copy, edited]);
+
+    // Trashed photos drop out of groups.
+    assert_eq!(
+        app.status(Method::DELETE, &format!("/media/{edited}"), &alice)
+            .await,
+        StatusCode::NO_CONTENT
+    );
+    let body = similar(alice.clone(), json!({})).await;
+    assert_eq!(ids(&body["groups"][0]), vec![original, copy]);
+
+    // "Not similar" keeps them apart from then on.
+    let dismiss = |token: String, media_ids: Value| {
+        let app = &app;
+        async move {
+            app.json(
+                Method::POST,
+                "/media/similar/dismiss",
+                &token,
+                Some(json!({ "media_ids": media_ids })),
+            )
+            .await
+            .status
+        }
+    };
+    assert_eq!(
+        dismiss(bob.clone(), json!([original, copy])).await,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        dismiss(alice.clone(), json!([original])).await,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        dismiss(alice.clone(), json!([original, copy])).await,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        dismiss(alice.clone(), json!([copy, original])).await,
+        StatusCode::NO_CONTENT
+    );
+    assert!(similar(alice.clone(), json!({})).await["groups"]
+        .as_array()
+        .unwrap()
+        .is_empty());
+
+    // A looser match still respects it; a stricter one is allowed; too loose isn't.
+    assert!(
+        similar(alice.clone(), json!({ "max_distance": 16 })).await["groups"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|g| !(ids(g).contains(&original) && ids(g).contains(&copy)))
+    );
+    similar(alice.clone(), json!({ "max_distance": 0 })).await;
+    let res = app
+        .json(
+            Method::POST,
+            "/media/similar",
+            &alice,
+            Some(json!({ "max_distance": 17 })),
+        )
+        .await;
+    assert_eq!(res.status, StatusCode::BAD_REQUEST);
+}

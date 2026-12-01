@@ -376,6 +376,35 @@ impl MediaService {
         Ok(PlacesResponseDto { points })
     }
 
+    /// The user's live items with these ids, as list rows, by id.
+    pub async fn rows_by_ids(
+        pool: &sqlx::PgPool,
+        user_id: i32,
+        ids: &[i32],
+    ) -> Result<HashMap<i32, MediaListRow>, AppError> {
+        Ok(sqlx::query_as!(
+            MediaListRow,
+            // Nullability can't be inferred through any(), so it's spelled out.
+            r#"select a.id as "id!", a.uuid as "uuid!", a.user_id as "user_id!",
+                      a.filename as "filename!", a.filepath as "filepath!",
+                      a.media_type as "media_type!", a.created_at, a.updated_at, a.deleted_at,
+                      a.trashed_at, a.favorited_at, a.rotation as "rotation!", a.created_by,
+                      a.updated_by,
+                      to_jsonb(b) as media_metadata
+               from media a
+               left join media_metadata b on a.id = b.media_id and b.deleted_at is null
+               where a.deleted_at is null and a.trashed_at is null and a.user_id = $1
+                 and a.id = any($2::int[])"#,
+            user_id,
+            ids
+        )
+        .fetch_all(pool)
+        .await?
+        .into_iter()
+        .map(|r| (r.id, r))
+        .collect())
+    }
+
     /// The user's live media taken on `date`'s day and month in earlier years.
     /// Only the capture date counts: an upload date isn't a memory. On 28
     /// February of a non-leap year, 29 February is included too.
@@ -417,27 +446,7 @@ impl MediaService {
         .await?;
 
         let ids: Vec<i32> = picks.iter().map(|p| p.id).collect();
-        let mut rows: HashMap<i32, MediaListRow> = sqlx::query_as!(
-            MediaListRow,
-            // Nullability can't be inferred through any(), so it's spelled out.
-            r#"select a.id as "id!", a.uuid as "uuid!", a.user_id as "user_id!",
-                      a.filename as "filename!", a.filepath as "filepath!",
-                      a.media_type as "media_type!", a.created_at, a.updated_at, a.deleted_at,
-                      a.trashed_at, a.favorited_at, a.rotation as "rotation!", a.created_by,
-                      a.updated_by,
-                      to_jsonb(b) as media_metadata
-               from media a
-               left join media_metadata b on a.id = b.media_id and b.deleted_at is null
-               where a.deleted_at is null and a.trashed_at is null and a.user_id = $1
-                 and a.id = any($2::int[])"#,
-            user_id,
-            &ids
-        )
-        .fetch_all(pool)
-        .await?
-        .into_iter()
-        .map(|r| (r.id, r))
-        .collect();
+        let mut rows = Self::rows_by_ids(pool, user_id, &ids).await?;
 
         let mut years: Vec<OnThisDayYearDto> = Vec::new();
         for pick in picks {
