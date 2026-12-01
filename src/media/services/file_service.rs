@@ -94,15 +94,34 @@ impl FileService {
         upload_dir: &Path,
         user: &UserModel,
         filename: &str,
+        rotation: i16,
     ) -> Result<PathBuf, AppError> {
         let stem = Path::new(filename)
             .file_stem()
             .and_then(|s| s.to_str())
             .ok_or_else(|| AppError::InternalServerError("Invalid filename".into()))?;
 
+        // Each rotation has its own preview, so turning a photo never
+        // serves a stale one.
+        let name = match rotation {
+            0 => format!("{stem}.jpg"),
+            r => format!("{stem}.r{r}.jpg"),
+        };
         Ok(UserService::user_dir(upload_dir, user)
             .join("previews")
-            .join(format!("{stem}.jpg")))
+            .join(name))
+    }
+
+    /// Every file derived from an original: its thumbnail and a preview for
+    /// each rotation (most won't exist).
+    pub fn derived_paths(upload_dir: &Path, user: &UserModel, filename: &str) -> Vec<PathBuf> {
+        let mut paths: Vec<PathBuf> = Self::thumbnail_path(upload_dir, user, filename)
+            .into_iter()
+            .collect();
+        for rotation in [0, 90, 180, 270] {
+            paths.extend(Self::preview_path(upload_dir, user, filename, rotation));
+        }
+        paths
     }
 
     /// Opaque, filesystem-safe key for an in-progress upload. Client input is

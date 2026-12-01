@@ -22,6 +22,8 @@ pub struct MediaModel {
     pub trashed_at: Option<DateTime<Utc>>,
     /// Set while the media is a favourite.
     pub favorited_at: Option<DateTime<Utc>>,
+    /// Clockwise degrees (0, 90, 180, 270) the user turned a photo by.
+    pub rotation: i16,
     pub created_by: Option<i32>,
     pub updated_by: Option<i32>,
 }

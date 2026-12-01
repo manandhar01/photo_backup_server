@@ -231,13 +231,7 @@ impl TrashService {
     async fn remove_files(upload_dir: &Path, user: &UserModel, media: &MediaModel) {
         Self::remove_file(&PathBuf::from(&media.filepath), media.id).await;
 
-        for path in [
-            FileService::thumbnail_path(upload_dir, user, &media.filename),
-            FileService::preview_path(upload_dir, user, &media.filename),
-        ]
-        .into_iter()
-        .flatten()
-        {
+        for path in FileService::derived_paths(upload_dir, user, &media.filename) {
             Self::remove_file(&path, media.id).await;
         }
     }

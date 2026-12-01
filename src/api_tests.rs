@@ -3689,3 +3689,190 @@ async fn zip_downloads_selections_and_albums(pool: PgPool) {
         );
     }
 }
+
+// ---------------------------------------------------------------- rotation
+
+#[sqlx::test(migrations = "./migrations")]
+async fn rotating_turns_thumbnails_and_previews_not_originals(pool: PgPool) {
+    let app = test_app(pool.clone());
+    let (alice, _) = app.user("alice").await;
+    let (bob, _) = app.user("bob").await;
+
+    // 64×48, with a red top-left corner to follow around.
+    let mut img = image::RgbImage::from_fn(64, 48, |_, _| image::Rgb([0, 0, 255]));
+    for x in 0..8 {
+        for y in 0..8 {
+            img.put_pixel(x, y, image::Rgb([255, 0, 0]));
+        }
+    }
+    let mut original = std::io::Cursor::new(Vec::new());
+    img.write_to(&mut original, image::ImageFormat::Png)
+        .unwrap();
+    let original = original.into_inner();
+    let id = app.upload_one(&alice, "corner.png", &original).await["media_id"]
+        .as_i64()
+        .unwrap();
+
+    let get = |kind: &'static str| {
+        let app = &app;
+        let alice = alice.clone();
+        async move {
+            let res = app
+                .request(
+                    Method::GET,
+                    &format!("/media/{id}/{kind}"),
+                    Some(&alice),
+                    None,
+                    &[],
+                )
+                .await;
+            assert_eq!(res.status, StatusCode::OK, "{kind}");
+            res.body.to_vec()
+        }
+    };
+    let rotate = |token: String, by: i64| {
+        let app = &app;
+        async move {
+            app.json(
+                Method::POST,
+                &format!("/media/{id}/rotate"),
+                &token,
+                Some(json!({ "by": by })),
+            )
+            .await
+        }
+    };
+    // Size, and whether the red corner is at the top-right (as a 90° turn puts it).
+    let look = |bytes: Vec<u8>| {
+        let img = image::load_from_memory(&bytes).unwrap().to_rgb8();
+        let top_right = img.get_pixel(img.width() - 2, 1);
+        (
+            img.width(),
+            img.height(),
+            top_right[0] > 200 && top_right[2] < 80,
+        )
+    };
+
+    assert_eq!(look(get("thumbnail").await), (64, 48, false));
+    assert_eq!(get("preview").await, original, "unrotated: the original");
+
+    let res = rotate(alice.clone(), 90).await;
+    assert_eq!(res.status, StatusCode::OK, "{:?}", res.json());
+    assert_eq!(res.json()["rotation"], 90);
+    assert_eq!(look(get("thumbnail").await), (48, 64, true));
+    assert_eq!(look(get("preview").await), (48, 64, true));
+    assert_eq!(
+        get("stream").await,
+        original,
+        "the original is never changed"
+    );
+
+    // Lists and details say how it's turned.
+    assert_eq!(app.list(&alice).await["data"][0]["rotation"], 90);
+    let detail = app
+        .request(
+            Method::GET,
+            &format!("/media/{id}"),
+            Some(&alice),
+            None,
+            &[],
+        )
+        .await
+        .json();
+    assert_eq!(detail["rotation"], 90);
+
+    // And so does an album it's the cover of.
+    let album = app
+        .json(
+            Method::POST,
+            "/albums",
+            &alice,
+            Some(json!({ "name": "A" })),
+        )
+        .await
+        .json()["id"]
+        .as_i64()
+        .unwrap();
+    app.json(
+        Method::POST,
+        &format!("/albums/{album}/media"),
+        &alice,
+        Some(json!({ "media_ids": [id] })),
+    )
+    .await;
+    let res = app
+        .request(
+            Method::GET,
+            &format!("/albums/{album}"),
+            Some(&alice),
+            None,
+            &[],
+        )
+        .await
+        .json();
+    assert_eq!(
+        (
+            res["cover_media_id"].as_i64(),
+            res["cover_rotation"].as_i64()
+        ),
+        (Some(id), Some(90))
+    );
+
+    // Turning wraps around; back at 0 the original is served again.
+    assert_eq!(rotate(alice.clone(), 180).await.json()["rotation"], 270);
+    assert_eq!(rotate(alice.clone(), 90).await.json()["rotation"], 0);
+    assert_eq!(get("preview").await, original);
+    assert_eq!(rotate(alice.clone(), -90).await.json()["rotation"], 270);
+    assert_eq!(look(get("thumbnail").await).0, 48);
+
+    // Not someone else's, not by odd angles, not videos.
+    assert_eq!(rotate(bob.clone(), 90).await.status, StatusCode::NOT_FOUND);
+    for by in [0, 45, 360] {
+        assert_eq!(
+            rotate(alice.clone(), by).await.status,
+            StatusCode::BAD_REQUEST,
+            "{by}"
+        );
+    }
+    let video = app.upload_one(&alice, "clip.png", &png_variant(5)).await["media_id"]
+        .as_i64()
+        .unwrap();
+    sqlx::query("update media set media_type = 2 where id = $1")
+        .bind(video as i32)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let res = app
+        .json(
+            Method::POST,
+            &format!("/media/{video}/rotate"),
+            &alice,
+            Some(json!({ "by": 90 })),
+        )
+        .await;
+    assert_eq!(res.status, StatusCode::BAD_REQUEST);
+
+    // Deleting it for good removes every rotated preview too.
+    get("preview").await; // the 270° one
+    let previews = |root: &Path| {
+        files_under(root)
+            .into_iter()
+            .filter(|p| p.to_string_lossy().contains("/previews/"))
+            .count()
+    };
+    assert!(
+        previews(app.upload_dir.path()) >= 2,
+        "90° and 270° previews were made"
+    );
+    assert_eq!(
+        app.status(Method::DELETE, &format!("/media/{id}"), &alice)
+            .await,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        app.status(Method::DELETE, &format!("/media/{id}/permanent"), &alice)
+            .await,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(previews(app.upload_dir.path()), 0);
+}

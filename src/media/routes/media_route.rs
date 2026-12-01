@@ -13,7 +13,7 @@ use crate::media::handlers::{
     check_hashes, delete_media, delete_media_permanently, download_chunk, download_zip,
     empty_trash, favorite_media, get_media_detail, get_media_list, get_media_timeline,
     get_on_this_day, get_places, get_preview, get_thumbnail, get_trash_list, prepare_zip,
-    restore_media, stream_media, unfavorite_media, upload_chunk,
+    restore_media, rotate_media, stream_media, unfavorite_media, upload_chunk,
 };
 
 pub fn media_routes(app_state: Arc<AppState>) -> Router {
@@ -37,6 +37,7 @@ pub fn media_routes(app_state: Arc<AppState>) -> Router {
             "/media/{id}/favorite",
             post(favorite_media).delete(unfavorite_media),
         )
+        .route("/media/{id}/rotate", post(rotate_media))
         .route("/media/{id}/permanent", delete(delete_media_permanently))
         .route("/media/{id}/download", post(download_chunk))
         .route("/media/{id}/thumbnail", get(get_thumbnail))

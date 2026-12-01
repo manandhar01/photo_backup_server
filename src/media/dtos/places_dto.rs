@@ -21,4 +21,6 @@ pub struct PlacePointDto {
     pub id: i32,
     pub lat: f64,
     pub lng: f64,
+    /// For the pin's thumbnail URL.
+    pub rotation: i16,
 }

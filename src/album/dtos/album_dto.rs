@@ -17,6 +17,8 @@ pub struct AlbumDto {
     pub cover_media_id: Option<i32>,
     /// Whether `cover_media_id` was chosen rather than picked automatically.
     pub cover_chosen: bool,
+    /// The cover's rotation, for its thumbnail URL.
+    pub cover_rotation: i16,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }

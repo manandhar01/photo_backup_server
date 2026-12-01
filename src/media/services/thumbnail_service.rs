@@ -81,8 +81,13 @@ impl ThumbnailService {
                 let expected = metadata
                     .as_ref()
                     .and_then(|m| PhotoService::expected_dims(m.width, m.height));
-                PhotoService::generate_photo_thumbnail(&media.filepath, thumbnail_path, expected)
-                    .await
+                PhotoService::generate_photo_thumbnail(
+                    &media.filepath,
+                    thumbnail_path,
+                    expected,
+                    media.rotation,
+                )
+                .await
             }
             MediaTypeEnum::Video => {
                 VideoService::generate_video_thumbnail(
