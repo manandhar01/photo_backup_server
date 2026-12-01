@@ -12,8 +12,8 @@ use crate::config::get_max_chunk_bytes;
 use crate::media::handlers::{
     check_hashes, delete_media, delete_media_permanently, download_chunk, empty_trash,
     favorite_media, get_media_detail, get_media_list, get_media_timeline, get_on_this_day,
-    get_preview, get_thumbnail, get_trash_list, restore_media, stream_media, unfavorite_media,
-    upload_chunk,
+    get_places, get_preview, get_thumbnail, get_trash_list, restore_media, stream_media,
+    unfavorite_media, upload_chunk,
 };
 
 pub fn media_routes(app_state: Arc<AppState>) -> Router {
@@ -26,6 +26,7 @@ pub fn media_routes(app_state: Arc<AppState>) -> Router {
         .route("/media/list", post(get_media_list))
         .route("/media/timeline", post(get_media_timeline))
         .route("/media/on-this-day", post(get_on_this_day))
+        .route("/media/places", post(get_places))
         .route("/media/check-hashes", post(check_hashes))
         .route("/media/trash/list", post(get_trash_list))
         .route("/media/trash", delete(empty_trash))

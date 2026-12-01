@@ -15,8 +15,8 @@ use crate::media::{
         CheckHashesPayloadDto, CheckHashesResponseDto, EmptyTrashResponseDto,
         MediaDetailResponseDto, MediaDownloadPayloadDto, MediaListPayloadDto, MediaListResponseDto,
         MediaTimelinePayloadDto, MediaTimelineResponseDto, OnThisDayPayloadDto,
-        OnThisDayResponseDto, TrashListPayloadDto, TrashListResponseDto, UploadResponseDto,
-        MAX_HASHES_PER_REQUEST,
+        OnThisDayResponseDto, PlacesPayloadDto, PlacesResponseDto, TrashListPayloadDto,
+        TrashListResponseDto, UploadResponseDto, MAX_HASHES_PER_REQUEST,
     },
     enums::media_type_enum::MediaTypeEnum,
     models::{MediaMetadataModel, MediaModel},
@@ -203,6 +203,17 @@ pub async fn get_on_this_day(
 ) -> Result<Json<OnThisDayResponseDto>, AppError> {
     Ok(Json(
         MediaService::on_this_day(&state.db, user.id, payload.date).await?,
+    ))
+}
+
+/// Every located item, for the map.
+pub async fn get_places(
+    State(state): State<Arc<AppState>>,
+    Extension(user): Extension<UserModel>,
+    Json(payload): Json<PlacesPayloadDto>,
+) -> Result<Json<PlacesResponseDto>, AppError> {
+    Ok(Json(
+        MediaService::places(&state.db, user.id, payload).await?,
     ))
 }
 

@@ -27,6 +27,14 @@ pub struct MediaMetadataModel {
     pub video_bitrate: Option<String>,
     pub audio_bitrate: Option<String>,
     pub sample_rate: Option<String>,
+    /// Decimal degrees (WGS 84), from EXIF GPS or a video's location tag.
+    pub latitude: Option<f64>,
+    pub longitude: Option<f64>,
+    /// When the file was read for a location; `None` until the backfill
+    /// reaches media uploaded before locations were read.
+    #[serde(skip_serializing)]
+    #[allow(dead_code)] // only written by queries; here so `select *` maps
+    pub location_checked_at: Option<DateTime<Utc>>,
 
     pub created_at: Option<DateTime<Utc>>,
     pub updated_at: Option<DateTime<Utc>>,

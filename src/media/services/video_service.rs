@@ -6,7 +6,10 @@ use std::{
 use tokio::process::Command;
 
 use crate::errors::app_error::AppError;
-use crate::media::{models::MediaMetadataModel, services::ThumbnailService};
+use crate::media::{
+    models::MediaMetadataModel,
+    services::{LocationService, ThumbnailService},
+};
 
 pub struct VideoService {}
 
@@ -21,6 +24,10 @@ impl VideoService {
                 }
 
                 if let Some(tags) = &info.format.tags {
+                    if let Some((lat, lon)) = LocationService::from_video_tags(&tags.extra) {
+                        metadata.latitude = Some(lat);
+                        metadata.longitude = Some(lon);
+                    }
                     if let Some(creation_time) = &tags.creation_time {
                         if let Ok(datetime) = chrono::DateTime::parse_from_rfc3339(creation_time) {
                             metadata.taken_at = Some(datetime.naive_utc());

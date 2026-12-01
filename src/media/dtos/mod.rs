@@ -6,6 +6,7 @@ pub mod media_list_response_dto;
 pub mod media_timeline_dto;
 pub mod on_this_day_dto;
 pub mod pagination_metadat_dto;
+pub mod places_dto;
 pub mod upload_response_dto;
 
 pub use check_hashes_dto::*;
@@ -16,4 +17,5 @@ pub use media_list_response_dto::*;
 pub use media_timeline_dto::*;
 pub use on_this_day_dto::*;
 pub use pagination_metadat_dto::*;
+pub use places_dto::*;
 pub use upload_response_dto::*;
