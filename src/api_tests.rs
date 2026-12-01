@@ -3891,9 +3891,15 @@ async fn similar_photos_are_grouped_and_can_be_dismissed(pool: PgPool) {
     let (alice, _) = app.user("alice").await;
     let (bob, _) = app.user("bob").await;
 
-    let scene = image::DynamicImage::ImageRgb8(image::RgbImage::from_fn(400, 300, |x, y| {
-        image::Rgb([(x * 255 / 400) as u8, (y * 255 / 300) as u8, 90])
-    }));
+    // Blocky scenes with detail in every direction, like a real photo
+    // (a smooth gradient would count as featureless).
+    let blocks = |a: u32, b: u32| {
+        image::DynamicImage::ImageRgb8(image::RgbImage::from_fn(400, 300, move |x, y| {
+            let v = ((x / 50 * a + y / 50 * b) % 256) as u8;
+            image::Rgb([v, v / 2 + 40, 255 - v])
+        }))
+    };
+    let scene = blocks(73, 151);
     // A smaller JPEG copy, and the same scene with a small mark on it.
     let smaller = scene.resize(200, 150, image::imageops::FilterType::Lanczos3);
     let mut marked = scene.to_rgb8();
@@ -3902,13 +3908,7 @@ async fn similar_photos_are_grouped_and_can_be_dismissed(pool: PgPool) {
             marked.put_pixel(x, y, image::Rgb([255, 255, 255]));
         }
     }
-    let other = image::DynamicImage::ImageRgb8(image::RgbImage::from_fn(400, 300, |x, y| {
-        image::Rgb([
-            ((x * 7 + y * 13) % 256) as u8,
-            (255 - y * 255 / 300) as u8,
-            (x % 64 * 4) as u8,
-        ])
-    }));
+    let other = blocks(197, 31);
 
     let upload = |name: &'static str, data: Vec<u8>| {
         let app = &app;

@@ -21,6 +21,10 @@ const LARGEST_MAX_DISTANCE: u32 = 16;
 const MAX_GROUPS: usize = 200;
 /// Most photos one dismissal may cover.
 pub const MAX_DISMISS: usize = 100;
+/// A hash with fewer bits set than this (or that many unset) comes from an
+/// almost featureless picture: a blank frame, a plain sky, a pocket shot.
+/// They'd all look alike, so they're left out rather than lumped together.
+const MIN_FEATURE_BITS: u32 = 4;
 
 pub struct SimilarService {}
 
@@ -230,6 +234,11 @@ impl SimilarService {
         max_distance: u32,
         dismissed: &HashSet<(i32, i32)>,
     ) -> Vec<Vec<i32>> {
+        let hashes: Vec<(i32, u64)> = hashes
+            .iter()
+            .copied()
+            .filter(|&(_, h)| Self::has_features(h))
+            .collect();
         let mut parent: Vec<usize> = (0..hashes.len()).collect();
         fn find(parent: &mut [usize], mut i: usize) -> usize {
             while parent[i] != i {
@@ -261,6 +270,12 @@ impl SimilarService {
             groups.entry(root).or_default().push(id);
         }
         groups.into_values().filter(|g| g.len() > 1).collect()
+    }
+
+    /// Whether a hash comes from a picture with enough detail to compare.
+    pub fn has_features(hash: u64) -> bool {
+        let ones = hash.count_ones();
+        (MIN_FEATURE_BITS..=64 - MIN_FEATURE_BITS).contains(&ones)
     }
 
     /// Records that these photos aren't the same, pairwise.
@@ -312,12 +327,15 @@ mod tests {
 
     #[test]
     fn clusters_transitively_and_skips_dismissed() {
+        let base = 0x0F0F_0F0F_0F0F_0F0Fu64; // half the bits set
         let hashes = [
-            (1, 0b0000_0000u64),
-            (2, 0b0000_0011), // 2 bits from 1
-            (3, 0b0000_1111), // 2 bits from 2, 4 from 1
-            (4, u64::MAX),    // far from all
-            (5, u64::MAX ^ 1),
+            (1, base),
+            (2, base ^ 0b0011_0000), // 2 bits from 1
+            (3, base ^ 0b1111_0000), // 2 bits from 2, 4 from 1
+            (4, !base),              // far from all
+            (5, !base ^ 1),
+            (6, 0), // blank pictures: left out
+            (7, 1),
         ];
         let mut groups = SimilarService::cluster(&hashes, 2, &HashSet::new());
         for g in &mut groups {
@@ -348,6 +366,17 @@ mod tests {
         let start = std::time::Instant::now();
         SimilarService::cluster(&hashes, DEFAULT_MAX_DISTANCE, &HashSet::new());
         eprintln!("50k photos clustered in {:?}", start.elapsed());
+    }
+
+    #[test]
+    fn blank_pictures_have_no_features() {
+        let blank = DynamicImage::ImageRgb8(image::RgbImage::from_pixel(
+            64,
+            64,
+            image::Rgb([30, 90, 200]),
+        ));
+        assert!(!SimilarService::has_features(SimilarService::dhash(&blank)));
+        assert!(SimilarService::has_features(0x0F0F_0F0F_0F0F_0F0F));
     }
 
     #[test]

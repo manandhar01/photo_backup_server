@@ -108,6 +108,8 @@ upload (photos stored earlier are hashed once by a background pass at startup; `
 those not done yet). Photos whose hashes differ in at most `max_distance` bits are grouped, linked
 transitively: around 4 finds re-saved or resized copies, around 10 also finds burst shots. Each
 group lists the suggested photo to keep first (most pixels, then largest file, then a favourite).
+Nearly featureless pictures (blank frames, plain skies, very smooth gradients) all fingerprint
+alike, so they are left out rather than grouped together.
 Comparing every pair takes about a second for 50,000 photos on a laptop.
 
 Rotating a photo stores the turn (`rotation` in lists and details, `cover_rotation` on albums,
