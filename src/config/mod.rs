@@ -115,6 +115,19 @@ pub fn get_min_free_bytes() -> u64 {
     mb.saturating_mul(1024 * 1024)
 }
 
+/// Whether videos browsers can't play (e.g. iPhone HEVC) get an H.264 copy.
+/// On unless `VIDEO_CONVERSION` is `false`, `off` or `0`.
+pub fn get_video_conversion_enabled() -> bool {
+    !matches!(
+        env::var("VIDEO_CONVERSION")
+            .unwrap_or_default()
+            .trim()
+            .to_lowercase()
+            .as_str(),
+        "false" | "off" | "0" | "no"
+    )
+}
+
 pub fn get_max_chunk_bytes() -> usize {
     let default_value = 16 * 1024 * 1024;
 

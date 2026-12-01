@@ -28,6 +28,12 @@ downloads, media metadata, thumbnails, and video streaming over a JSON API.
   animated preview when ffmpeg is built with `libwebp`, otherwise a still frame. Thumbnails made
   by older versions (lossless, ~150 KB) are converted in the background at startup
 - **Streaming**: stream videos instead of downloading them in full
+- **Videos that play everywhere**: iPhone HEVC `.mov` videos play in Safari but often not in
+  Chrome or Firefox. Each video is checked once in the background. Any video a browser might
+  not play gets an H.264/AAC MP4 copy: re-encoded (at most 1080p) for HEVC and other codecs,
+  or just repackaged for H.264 `.mov` files. Streaming serves that copy. The original is never
+  changed, and downloads and zips always use it. Needs ffmpeg with `libx264`. Turn it off with
+  `VIDEO_CONVERSION=false`
 - **Paginated listing** of each user's media
 
 ## Stack
@@ -67,7 +73,7 @@ PostgreSQL · jsonwebtoken · ffmpeg
 | `POST` | `/media/{id}/download` | Download a chunk (`chunk_size` up to 8 MiB, `offset`) |
 | `GET` | `/media/{id}/thumbnail` | Get or generate a thumbnail |
 | `GET` | `/media/{id}/preview` | Photo in a browser-viewable format: the original for JPEG/PNG/GIF/WebP/AVIF/BMP, a JPEG conversion (max 2560 px) for others such as HEIC |
-| `GET` | `/media/{id}/stream` | Stream a video (supports `Range: bytes=a-b`, `a-`, `-n`) |
+| `GET` | `/media/{id}/stream` | Stream a video (supports `Range: bytes=a-b`, `a-`, `-n`). Serves the browser-friendly MP4 copy when there is one; `?original=true` serves the stored file. A video's `metadata.playback` is `null` (not checked yet), `"original"` (plays as stored), `"converted"` (the copy is streamed) or `"failed"` (the original is streamed) |
 | `GET` | `/albums` | The caller's albums, most recently changed first: `{"data": [{"id", "name", "item_count", "cover_media_id", "cover_chosen", …}]}` |
 | `POST` | `/albums` | Create an album: `{"name"}` (1–100 characters) returns `201` with the album |
 | `GET` | `/albums/{id}` | One album |
@@ -195,7 +201,8 @@ write, and the data is still restored. Any other error is real.
 
 ## Running locally
 
-Requirements: Rust, PostgreSQL, `ffmpeg` (7.1 or newer for iPhone HEIC photos), and `sqlx-cli`.
+Requirements: Rust, PostgreSQL, `ffmpeg` (7.1 or newer for iPhone HEIC photos, built with
+`libx264` for browser-friendly video copies), and `sqlx-cli`.
 
 ```bash
 cp env.example .env           # fill in the database, JWT, and port settings

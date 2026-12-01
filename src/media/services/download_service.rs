@@ -53,16 +53,23 @@ impl DownloadService {
         metadata: Option<MediaMetadataModel>,
         headers: HeaderMap,
     ) -> Result<Response, AppError> {
-        let path = Path::new(&media.filepath);
+        let mime_type = metadata
+            .and_then(|m| m.mime_type)
+            .unwrap_or_else(|| "application/octet-stream".to_string());
 
+        Self::stream_file(Path::new(&media.filepath), &mime_type, &headers).await
+    }
+
+    /// Serves a file whole or, with a `Range` header, the requested part.
+    pub async fn stream_file(
+        path: &Path,
+        mime_type: &str,
+        headers: &HeaderMap,
+    ) -> Result<Response, AppError> {
         let mut file = File::open(path)
             .await
             .map_err(|_| AppError::NotFound("File not found".into()))?;
         let file_size = file.metadata().await?.len();
-
-        let mime_type = metadata
-            .and_then(|m| m.mime_type)
-            .unwrap_or_else(|| "application/octet-stream".to_string());
 
         let range = headers.get("range").and_then(|h| h.to_str().ok());
 

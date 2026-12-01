@@ -314,6 +314,10 @@ impl UploadService {
                 // Uploading a trashed file again means the user wants it back.
                 let restored =
                     in_trash && TrashService::restore(&state.db, existing, user.id).await?;
+                if restored {
+                    // A restored video may still need a playback copy.
+                    state.playback.wake();
+                }
 
                 return Ok(UploadOutcome::Duplicate {
                     media_id: existing,
@@ -396,6 +400,11 @@ impl UploadService {
             _ => {}
         }
 
+        if media_type == MediaTypeEnum::Video {
+            // Browser-friendly copy, made in the background.
+            state.playback.wake();
+        }
+
         Ok(UploadOutcome::Created { media_id: media.id })
     }
 
@@ -431,9 +440,14 @@ impl UploadService {
         // half-written file in place of the old one.
         fs::rename(new_file, &stored).await?;
 
-        // The thumbnail and preview may have been made from the damaged copy.
+        // The thumbnail, previews and playback copy may have been made from
+        // the damaged copy.
         for derived in FileService::derived_paths(&state.upload_dir, user, &existing.filename) {
             let _ = fs::remove_file(derived).await;
+        }
+        if existing.media_type == MediaTypeEnum::Video {
+            MediaMetadataService::reset_playback(&state.db, media_id).await?;
+            state.playback.wake();
         }
 
         IntegrityService::clear_media_issues(&state.db, media_id).await?;
