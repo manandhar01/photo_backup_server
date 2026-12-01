@@ -86,8 +86,8 @@ PostgreSQL · jsonwebtoken · ffmpeg
 | `POST` | `/devices/report` | A phone reports a backup attempt (`204`): `{"device_key", "name", "platform": "ios"\|"android", "app_version"?, "attempted_at"?, "outcome": "complete"\|"partial"\|"skipped"\|"failed", "backed_up"?, "total"?, "message"?}` |
 | `GET` | `/admin/backups` | Admin only (`403` otherwise): every account with its library size, last upload and phones (`last_attempt_at`, `last_complete_at`, `last_error`, `backed_up`, `total`), plus `stale_after_days` (3) |
 | `GET` | `/storage/status` | Disk space, the caller's library size, scan progress, and the caller's problem files from the latest completed scan |
-| `POST` | `/storage/backup` | Start a backup now (`202` with `backup_id`; `409` if one is running; `400` if `BACKUP_DIR` isn't set). Its progress and result appear under `backup` in `/storage/status` |
-| `POST` | `/storage/scan` | Start an integrity scan now (`202` with `scan_id`; `409` if one is running) |
+| `POST` | `/storage/backup` | Admin only (`403` otherwise). Start a backup now (`202` with `backup_id`; `409` if one is running; `400` if `BACKUP_DIR` isn't set). Its progress and result appear under `backup` in `/storage/status` |
+| `POST` | `/storage/scan` | Admin only (`403` otherwise). Start an integrity scan now (`202` with `scan_id`; `409` if one is running) |
 
 All `/media`, `/albums`, `/storage` and `/user` routes need an access token. Media routes only return the caller's own
 media; anything else is `404`. `/media/list` takes `limit` (1–100, default 20), `offset` and `sort`:
@@ -237,7 +237,7 @@ Uploaded files are stored under `UPLOAD_DIR` (default `./uploads`).
 | `BACKUP_KEEP_REMOVED_DAYS` | `30` | Days files deleted from the library stay in the backup's `removed/` folder |
 | `PG_DUMP_PATH` | `pg_dump` | The `pg_dump` program to use |
 | `FRONTEND_ORIGIN` | any origin | Comma-separated CORS allow-list |
-| `ADMIN_EMAILS` | none | Comma-separated emails of admin accounts, which can see every account's phone backups (`/admin/backups`) |
+| `ADMIN_EMAILS` | none | Comma-separated emails of admin accounts, which can see every account's phone backups (`/admin/backups`) and start integrity scans and backups by hand. Scheduled scans and backups run regardless |
 
 ## Tests
 

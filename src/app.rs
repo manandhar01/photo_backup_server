@@ -52,7 +52,7 @@ impl AppState {
         if self.is_admin(user) {
             Ok(())
         } else {
-            Err(AppError::Forbidden("Only an admin can see this".into()))
+            Err(AppError::Forbidden("This is for the admin only".into()))
         }
     }
 }

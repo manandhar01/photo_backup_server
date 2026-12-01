@@ -142,6 +142,23 @@ impl TestApp {
         .await
     }
 
+    /// The access token of the "admin" account (an admin in tests),
+    /// registering it on first use.
+    async fn admin(&self) -> String {
+        let _ = self.register("admin", "correct horse").await;
+        let res = self
+            .request(
+                Method::POST,
+                "/auth/login",
+                None,
+                Some(json!({"email": "admin@example.com", "password": "correct horse"})),
+                &[],
+            )
+            .await;
+        assert_eq!(res.status, StatusCode::OK, "admin login: {:?}", res.json());
+        res.json()["access_token"].as_str().unwrap().to_string()
+    }
+
     /// Registers and logs in; returns (access_token, refresh_token).
     async fn user(&self, name: &str) -> (String, String) {
         let res = self.register(name, "correct horse").await;
@@ -1884,10 +1901,12 @@ impl TestApp {
         res.json()
     }
 
-    /// Starts a scan and waits for it to finish; returns the final status.
+    /// Starts a scan (as the admin) and waits for it to finish; returns the
+    /// final status as `token`'s user sees it.
     async fn scan(&self, token: &str) -> Value {
+        let admin = self.admin().await;
         let res = self
-            .request(Method::POST, "/storage/scan", Some(token), None, &[])
+            .request(Method::POST, "/storage/scan", Some(&admin), None, &[])
             .await;
         assert_eq!(res.status, StatusCode::ACCEPTED, "scan: {:?}", res.json());
         let scan_id = res.json()["scan_id"].clone();
@@ -1994,8 +2013,9 @@ async fn integrity_scan_finds_damaged_files_and_reupload_repairs_them(pool: PgPo
         .execute(&app.db)
         .await
         .unwrap();
+    let admin = app.admin().await;
     assert_eq!(
-        app.status(Method::POST, "/storage/scan", &alice).await,
+        app.status(Method::POST, "/storage/scan", &admin).await,
         StatusCode::CONFLICT
     );
     let reset = crate::storage::services::IntegrityService::mark_interrupted(&app.db)
@@ -2614,10 +2634,12 @@ async fn pg_tools_usable(pool: &PgPool) -> bool {
 }
 
 impl TestApp {
-    /// Starts a backup and waits for it; returns the final storage status.
+    /// Starts a backup (as the admin) and waits for it; returns the final
+    /// storage status as `token`'s user sees it.
     async fn backup(&self, token: &str) -> Value {
+        let admin = self.admin().await;
         let res = self
-            .request(Method::POST, "/storage/backup", Some(token), None, &[])
+            .request(Method::POST, "/storage/backup", Some(&admin), None, &[])
             .await;
         assert_eq!(res.status, StatusCode::ACCEPTED, "backup: {:?}", res.json());
         let id = res.json()["backup_id"].clone();
@@ -2642,8 +2664,9 @@ async fn backup_reports_when_it_is_off_or_failing(pool: PgPool) {
     let status = app.storage_status(&alice).await;
     assert_eq!(status["backup"]["configured"], false, "{status}");
     assert_eq!(status["backup"]["overdue"], false);
+    let admin = app.admin().await;
     let res = app
-        .request(Method::POST, "/storage/backup", Some(&alice), None, &[])
+        .request(Method::POST, "/storage/backup", Some(&admin), None, &[])
         .await;
     assert_eq!(res.status, StatusCode::BAD_REQUEST);
 
@@ -4674,4 +4697,35 @@ async fn phones_report_backups_and_only_the_admin_sees_them(pool: PgPool) {
     assert!(attempted.with_timezone(&chrono::Utc) <= chrono::Utc::now());
     // Device keys and other internals aren't exposed.
     assert!(pixel.get("device_key").is_none());
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn only_the_admin_starts_scans_and_backups(pool: PgPool) {
+    let backup_dir = tempfile::tempdir().unwrap();
+    let dir = backup_dir.path().to_path_buf();
+    let make =
+        move |_: &Path| backup_config(&dir, "postgres://unused".into(), "/nonexistent/pg_dump");
+    let app = build_test_app(pool, 0, Some(&make));
+    let (alice, _) = app.user("alice").await;
+
+    for path in ["/storage/scan", "/storage/backup"] {
+        let res = app
+            .request(Method::POST, path, Some(&alice), None, &[])
+            .await;
+        assert_eq!(res.status, StatusCode::FORBIDDEN, "{path}");
+        assert_eq!(res.json()["message"], "This is for the admin only");
+    }
+    // Nothing was started.
+    let status = app.storage_status(&alice).await;
+    assert!(status["scan"]["running"].is_null() && status["scan"]["last"].is_null());
+    assert!(status["backup"]["running"].is_null() && status["backup"]["last"].is_null());
+
+    // The admin can start both.
+    let admin = app.admin().await;
+    for path in ["/storage/scan", "/storage/backup"] {
+        let res = app
+            .request(Method::POST, path, Some(&admin), None, &[])
+            .await;
+        assert_eq!(res.status, StatusCode::ACCEPTED, "{path}: {:?}", res.json());
+    }
 }
