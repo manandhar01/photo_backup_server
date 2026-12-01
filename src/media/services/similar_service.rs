@@ -256,9 +256,9 @@ impl SimilarService {
         }
 
         let mut groups: HashMap<usize, Vec<i32>> = HashMap::new();
-        for i in 0..hashes.len() {
+        for (i, &(id, _)) in hashes.iter().enumerate() {
             let root = find(&mut parent, i);
-            groups.entry(root).or_default().push(hashes[i].0);
+            groups.entry(root).or_default().push(id);
         }
         groups.into_values().filter(|g| g.len() > 1).collect()
     }
