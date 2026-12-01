@@ -19,8 +19,8 @@ impl MediaMetadataService {
             MediaMetadataModel,
             r#"
                 insert into media_metadata
-                (media_id, original_filename, mime_type, size, width, height, hash, camera_make, camera_model, focal_length, aperture, taken_at, duration, frame_rate, video_codec, audio_codec, video_bitrate, audio_bitrate, sample_rate, latitude, longitude, location_checked_at, created_at, updated_at, created_by, updated_by)
-                values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $22, $23, $20, $20, $20, $21, $21)
+                (media_id, original_filename, mime_type, size, width, height, hash, camera_make, camera_model, focal_length, aperture, taken_at, duration, frame_rate, video_codec, audio_codec, video_bitrate, audio_bitrate, sample_rate, latitude, longitude, location_checked_at, created_at, updated_at, created_by, updated_by, content_identifier)
+                values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $22, $23, $20, $20, $20, $21, $21, $24)
                 returning *
             "#,
             media.id,
@@ -46,6 +46,7 @@ impl MediaMetadataService {
             actor_id,
             metadata.latitude,
             metadata.longitude,
+            metadata.content_identifier,
         )
         .fetch_one(pool)
         .await?;

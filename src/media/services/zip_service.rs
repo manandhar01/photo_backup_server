@@ -103,6 +103,9 @@ impl ZipService {
             }
         };
 
+        // A Live Photo is two files: its clip goes right after it.
+        let ids = Self::with_live_clips(pool, user_id, ids).await?;
+
         let filename = format!("{}.zip", Self::safe_name(name.unwrap_or(&default_name)));
         let token: String = rand::rng()
             .sample_iter(&Alphanumeric)
@@ -124,6 +127,34 @@ impl ZipService {
         );
 
         Ok((token, filename, count))
+    }
+
+    async fn with_live_clips(
+        pool: &sqlx::PgPool,
+        user_id: i32,
+        ids: Vec<i32>,
+    ) -> Result<Vec<i32>, AppError> {
+        let clips: HashMap<i32, i32> = sqlx::query!(
+            r#"select p.id, p.live_video_id as "clip!" from media p
+               join media v on v.id = p.live_video_id and v.deleted_at is null
+               where p.user_id = $1 and p.id = any($2)"#,
+            user_id,
+            &ids
+        )
+        .fetch_all(pool)
+        .await?
+        .into_iter()
+        .map(|r| (r.id, r.clip))
+        .collect();
+        if clips.is_empty() {
+            return Ok(ids);
+        }
+        let mut seen = HashSet::new();
+        Ok(ids
+            .into_iter()
+            .flat_map(|id| std::iter::once(id).chain(clips.get(&id).copied()))
+            .filter(|id| seen.insert(*id))
+            .collect())
     }
 
     async fn owned_ids(

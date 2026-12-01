@@ -4729,3 +4729,219 @@ async fn only_the_admin_starts_scans_and_backups(pool: PgPool) {
         assert_eq!(res.status, StatusCode::ACCEPTED, "{path}: {:?}", res.json());
     }
 }
+
+// ---------------------------------------------------------------- live photos
+
+/// A JPEG like an iPhone's Live Photo still: an Apple MakerNote with `id`.
+fn live_still(id: &str, seed: u8) -> Vec<u8> {
+    use exif::{Field, In, Tag, Value};
+
+    let img = image::RgbImage::from_fn(40, 30, |x, y| image::Rgb([seed, x as u8 * 6, y as u8 * 8]));
+    let mut jpeg = std::io::Cursor::new(Vec::new());
+    img.write_to(&mut jpeg, image::ImageFormat::Jpeg).unwrap();
+    let jpeg = jpeg.into_inner();
+
+    let fields = [
+        Field {
+            tag: Tag::Make,
+            ifd_num: In::PRIMARY,
+            value: Value::Ascii(vec![b"Apple".to_vec()]),
+        },
+        Field {
+            tag: Tag::MakerNote,
+            ifd_num: In::PRIMARY,
+            value: Value::Undefined(
+                crate::media::services::makernote(&[(0x0001, "x"), (0x0011, id)]),
+                0,
+            ),
+        },
+    ];
+    let mut writer = exif::experimental::Writer::new();
+    for f in &fields {
+        writer.push_field(f);
+    }
+    let mut tiff = std::io::Cursor::new(Vec::new());
+    writer.write(&mut tiff, false).unwrap();
+    let tiff = tiff.into_inner();
+
+    let mut out = jpeg[..2].to_vec();
+    out.extend_from_slice(&[0xFF, 0xE1]);
+    out.extend_from_slice(&((2 + 6 + tiff.len()) as u16).to_be_bytes());
+    out.extend_from_slice(b"Exif\0\0");
+    out.extend_from_slice(&tiff);
+    out.extend_from_slice(&jpeg[2..]);
+    out
+}
+
+/// A clip like a Live Photo's: QuickTime with Apple's content identifier.
+fn live_clip(id: &str, seed: u8) -> Vec<u8> {
+    let tag = format!("com.apple.quicktime.content.identifier={id}");
+    // The comment makes each clip's bytes (and hash) different.
+    let comment = format!("comment=clip {seed}");
+    video_with_metadata(
+        "mov",
+        &[
+            "-movflags",
+            "use_metadata_tags",
+            "-metadata",
+            &tag,
+            "-metadata",
+            &comment,
+        ],
+    )
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn live_photos_pair_with_their_clips(pool: PgPool) {
+    if !ffmpeg_available() {
+        eprintln!("skipping: ffmpeg not on PATH");
+        return;
+    }
+    let app = test_app(pool.clone());
+    let (alice, _) = app.user("alice").await;
+    let (bob, _) = app.user("bob").await;
+    let upload = |token: String, name: &'static str, data: Vec<u8>| {
+        let app = &app;
+        async move {
+            app.upload_one(&token, name, &data).await["media_id"]
+                .as_i64()
+                .unwrap()
+        }
+    };
+    let detail = |id: i64| {
+        let app = &app;
+        let alice = alice.clone();
+        async move {
+            app.json(Method::GET, &format!("/media/{id}"), &alice, None)
+                .await
+                .json()
+        }
+    };
+    let list = |body: Value| {
+        let app = &app;
+        let alice = alice.clone();
+        async move { app.list_with(&alice, "/media/list", body).await }
+    };
+
+    // Photo first, then its clip.
+    let p1 = upload(alice.clone(), "IMG_0001.JPG", live_still("LIVE-ONE", 1)).await;
+    let v1 = upload(alice.clone(), "IMG_0001.MOV", live_clip("LIVE-ONE", 1)).await;
+    // Clip first, then its photo.
+    let v2 = upload(alice.clone(), "IMG_0002.MOV", live_clip("LIVE-TWO", 2)).await;
+    let p2 = upload(alice.clone(), "IMG_0002.JPG", live_still("LIVE-TWO", 2)).await;
+    // A still whose clip never came, and Bob's clip with Alice's identifier.
+    let alone = upload(alice.clone(), "IMG_0003.JPG", live_still("LIVE-THREE", 3)).await;
+    let bobs = upload(bob.clone(), "IMG_0004.MOV", live_clip("LIVE-THREE", 4)).await;
+
+    assert_eq!(detail(p1).await["live_video_id"], v1);
+    assert_eq!(detail(p2).await["live_video_id"], v2);
+    assert_eq!(detail(alone).await["live_video_id"], Value::Null);
+    let res = app
+        .json(Method::GET, &format!("/media/{bobs}"), &bob, None)
+        .await;
+    assert_eq!(res.json()["live_video_id"], Value::Null);
+
+    // The library shows the stills, each knowing its clip; clips are hidden.
+    let all = list(json!({ "limit": 50 })).await;
+    let mut shown: Vec<(i64, Value)> = all["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| (m["id"].as_i64().unwrap(), m["live_video_id"].clone()))
+        .collect();
+    shown.sort_by_key(|(id, _)| *id);
+    assert_eq!(
+        shown,
+        vec![(p1, json!(v1)), (p2, json!(v2)), (alone, Value::Null)]
+    );
+    assert_eq!(all["pagination"]["total"], 3);
+    let videos = list(json!({ "limit": 50, "media_type": "video" })).await;
+    assert_eq!(videos["data"], json!([]), "{videos}");
+    // The clip itself still streams (for playing the motion).
+    let res = app
+        .request(
+            Method::GET,
+            &format!("/media/{v1}/stream"),
+            Some(&alice),
+            None,
+            &[],
+        )
+        .await;
+    assert_eq!(res.status, StatusCode::OK);
+
+    // A zip of the photo carries both files.
+    let res = app
+        .json(
+            Method::POST,
+            "/media/zip",
+            &alice,
+            Some(json!({ "media_ids": [p2] })),
+        )
+        .await;
+    assert_eq!(res.status, StatusCode::CREATED, "{:?}", res.json());
+    assert_eq!(res.json()["count"], 2);
+
+    // The clip follows its photo into the trash and back.
+    assert_eq!(
+        app.status(Method::DELETE, &format!("/media/{p1}"), &alice)
+            .await,
+        StatusCode::NO_CONTENT
+    );
+    assert!(detail(v1).await["trashed_at"].is_string());
+    let trash = app
+        .list_with(&alice, "/media/trash/list", json!({ "limit": 50 }))
+        .await;
+    let ids: Vec<i64> = trash["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["id"].as_i64().unwrap())
+        .collect();
+    assert_eq!(ids, vec![p1]);
+    assert_eq!(trash["pagination"]["total"], 1);
+    assert_eq!(
+        app.status(Method::POST, &format!("/media/{p1}/restore"), &alice)
+            .await,
+        StatusCode::NO_CONTENT
+    );
+    assert!(detail(v1).await["trashed_at"].is_null());
+
+    // Deleting the photo for good deletes the clip and its file too.
+    let clip_path: String =
+        sqlx::query_scalar!("select filepath from media where id = $1", v1 as i32)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert!(Path::new(&clip_path).exists());
+    assert_eq!(
+        app.status(Method::DELETE, &format!("/media/{p1}"), &alice)
+            .await,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        app.status(Method::DELETE, &format!("/media/{p1}/permanent"), &alice)
+            .await,
+        StatusCode::NO_CONTENT
+    );
+    assert!(!Path::new(&clip_path).exists());
+    let res = app
+        .request(
+            Method::GET,
+            &format!("/media/{v1}"),
+            Some(&alice),
+            None,
+            &[],
+        )
+        .await;
+    assert_eq!(res.status, StatusCode::NOT_FOUND);
+
+    // A clip uploaded after its photo was trashed lands in the trash with it.
+    assert_eq!(
+        app.status(Method::DELETE, &format!("/media/{alone}"), &alice)
+            .await,
+        StatusCode::NO_CONTENT
+    );
+    let late = upload(alice.clone(), "IMG_0003.MOV", live_clip("LIVE-THREE", 3)).await;
+    assert!(detail(late).await["trashed_at"].is_string());
+    assert_eq!(detail(alone).await["live_video_id"], late);
+}
