@@ -3064,3 +3064,126 @@ async fn list_filters_by_type_and_text(pool: PgPool) {
         .await;
     assert!(res.status.is_client_error(), "{}", res.status);
 }
+
+// ---------------------------------------------------------------- on this day
+
+#[sqlx::test(migrations = "./migrations")]
+async fn on_this_day_lists_earlier_years(pool: PgPool) {
+    let app = test_app(pool.clone());
+    let (alice, _) = app.user("alice").await;
+    let (bob, _) = app.user("bob").await;
+
+    let taken = [
+        Some("2023-12-01 10:00:00"), // a
+        Some("2023-12-01 08:00:00"), // b: same year, earlier
+        Some("2020-12-01 23:59:00"), // c
+        Some("2026-12-01 09:00:00"), // d: this year
+        Some("2022-12-02 00:00:00"), // e: another day
+        None,                        // f: no capture date (uploaded today)
+        Some("2021-12-01 12:00:00"), // g: trashed
+        Some("2024-02-29 12:00:00"), // h: leap day
+    ];
+    let mut ids = Vec::new();
+    for (i, when) in taken.iter().enumerate() {
+        let id = app
+            .upload_one(&alice, &format!("{i}.png"), &png_variant(i as u8 * 25 + 3))
+            .await["media_id"]
+            .as_i64()
+            .unwrap();
+        sqlx::query("update media_metadata set taken_at = $2::timestamp where media_id = $1")
+            .bind(id as i32)
+            .bind(when)
+            .execute(&pool)
+            .await
+            .unwrap();
+        ids.push(id);
+    }
+    let (a, b, c, g, h) = (ids[0], ids[1], ids[2], ids[6], ids[7]);
+    assert_eq!(
+        app.status(Method::DELETE, &format!("/media/{g}"), &alice)
+            .await,
+        StatusCode::NO_CONTENT
+    );
+
+    let on = |token: String, date: &'static str| {
+        let app = &app;
+        async move {
+            let res = app
+                .json(
+                    Method::POST,
+                    "/media/on-this-day",
+                    &token,
+                    Some(json!({ "date": date })),
+                )
+                .await;
+            assert_eq!(res.status, StatusCode::OK, "{date}: {:?}", res.json());
+            res.json()["years"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|y| {
+                    (
+                        y["year"].as_i64().unwrap(),
+                        y["years_ago"].as_i64().unwrap(),
+                        y["total"].as_i64().unwrap(),
+                        TestApp::ids(&json!({ "data": y["items"] })),
+                    )
+                })
+                .collect::<Vec<_>>()
+        }
+    };
+
+    assert_eq!(
+        on(alice.clone(), "2026-12-01").await,
+        vec![(2023, 3, 2, vec![b, a]), (2020, 6, 1, vec![c])]
+    );
+    assert!(on(bob.clone(), "2026-12-01").await.is_empty());
+    assert!(on(alice.clone(), "2026-07-04").await.is_empty());
+
+    // 29 February shows on 28 February in years without one.
+    assert_eq!(
+        on(alice.clone(), "2027-02-28").await,
+        vec![(2024, 3, 1, vec![h])]
+    );
+    assert!(on(alice.clone(), "2028-02-28").await.is_empty());
+    assert_eq!(
+        on(alice.clone(), "2028-02-29").await,
+        vec![(2024, 4, 1, vec![h])]
+    );
+
+    // At most 12 items per year, but the total counts them all.
+    for i in 0..13u8 {
+        let id = app
+            .upload_one(&alice, &format!("june{i}.png"), &png_variant(200 + i))
+            .await["media_id"]
+            .as_i64()
+            .unwrap();
+        sqlx::query(
+            "update media_metadata set taken_at = '2019-06-15 08:00'::timestamp + $2 * interval '1 minute' where media_id = $1",
+        )
+        .bind(id as i32)
+        .bind(i as i32)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+    let june = on(alice.clone(), "2026-06-15").await;
+    assert_eq!(june.len(), 1);
+    assert_eq!((june[0].0, june[0].2, june[0].3.len()), (2019, 13, 12));
+
+    for body in [
+        json!({}),
+        json!({ "date": "2026-13-01" }),
+        json!({ "date": "yesterday" }),
+    ] {
+        let res = app
+            .json(
+                Method::POST,
+                "/media/on-this-day",
+                &alice,
+                Some(body.clone()),
+            )
+            .await;
+        assert!(res.status.is_client_error(), "{body}: {}", res.status);
+    }
+}

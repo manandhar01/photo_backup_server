@@ -48,6 +48,7 @@ PostgreSQL · jsonwebtoken · ffmpeg
 | `POST` | `/media` | Upload a chunk (multipart: `fileName`, `chunkNumber`, `totalChunks`, `chunk`, optional `uploadId`) |
 | `POST` | `/media/list` | List media with pagination |
 | `POST` | `/media/timeline` | The library's months, for jumping to a date: `{"sort"?, "favorites"?, "tz"?}` returns `{"months": [{"year", "month", "count", "offset"}]}` |
+| `POST` | `/media/on-this-day` | Photos and videos taken on this day in earlier years: `{"date": "YYYY-MM-DD"}` (the client's today) returns `{"years": [{"year", "years_ago", "total", "items"}]}`, newest year first, at most 12 items per year |
 | `POST` | `/media/check-hashes` | Which files are already backed up: `{"hashes": [sha256…]}` (≤ 500, lowercase hex) returns `{"existing": [{"hash", "media_id"}]}` |
 | `GET` | `/media/{id}` | Media details and metadata |
 | `DELETE` | `/media/{id}` | Move media to the trash (`204`). Files are kept until it is deleted for good |
@@ -92,7 +93,10 @@ so the trash can show it.
 requesting that offset starts the list at that month. A month is taken from the capture date as
 recorded (no time zone conversion), or else from the upload time in `tz`, an IANA zone name such
 as `"Asia/Kathmandu"` (default UTC; unknown zones are `400`). Items with no date at all form a
-month with `null` year and month. Items in the trash longer than `TRASH_RETENTION_DAYS` are deleted for good
+month with `null` year and month.
+
+`/media/on-this-day` only uses capture dates (an upload date isn't a memory) and leaves out the
+trash. On 28 February in a year without a 29th, photos from 29 February are included. Items in the trash longer than `TRASH_RETENTION_DAYS` are deleted for good
 by an hourly background job.
 
 Clients should send the same random `uploadId` (letters, digits, `-`, `_`; up to 128 characters)
