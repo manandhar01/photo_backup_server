@@ -1,11 +1,13 @@
-use chrono::Utc;
+use chrono::{Datelike, NaiveDate, Utc};
+use std::collections::HashMap;
 
 use crate::auth::services::AuthService;
 use crate::errors::app_error::AppError;
 use crate::media::{
     dtos::{
         ExistingHashDto, MediaKind, MediaListPayloadDto, MediaListResponseDto, MediaListRow,
-        MediaTimelinePayloadDto, MediaTimelineResponseDto, PaginationMetadataDto, TimelineMonthDto,
+        MediaTimelinePayloadDto, MediaTimelineResponseDto, OnThisDayResponseDto, OnThisDayYearDto,
+        PaginationMetadataDto, TimelineMonthDto,
     },
     models::MediaModel,
 };
@@ -14,6 +16,8 @@ use crate::user::models::UserModel;
 const DEFAULT_PAGE_SIZE: i64 = 20;
 const MAX_PAGE_SIZE: i64 = 100;
 const MAX_QUERY_CHARS: usize = 100;
+/// Items returned per year by `on_this_day`.
+pub const ON_THIS_DAY_PER_YEAR: i64 = 12;
 
 /// Narrows the library beyond the owner (and album): bound into each list
 /// query so /media/list, its total and /media/timeline agree.
@@ -259,6 +263,87 @@ impl MediaService {
                 })
                 .collect(),
         })
+    }
+
+    /// The user's live media taken on `date`'s day and month in earlier years.
+    /// Only the capture date counts: an upload date isn't a memory. On 28
+    /// February of a non-leap year, 29 February is included too.
+    pub async fn on_this_day(
+        pool: &sqlx::PgPool,
+        user_id: i32,
+        date: NaiveDate,
+    ) -> Result<OnThisDayResponseDto, AppError> {
+        let leap_day_too = date.month() == 2 && date.day() == 28 && !date.leap_year();
+
+        let picks = sqlx::query!(
+            r#"select id as "id!", year as "year!", year_total as "year_total!" from (
+                   select a.id,
+                          extract(year from b.taken_at)::int as year,
+                          row_number() over w as rn,
+                          count(*) over (partition by extract(year from b.taken_at)) as year_total
+                   from media a
+                   join media_metadata b on a.id = b.media_id and b.deleted_at is null
+                   where a.deleted_at is null and a.trashed_at is null and a.user_id = $1
+                     and b.taken_at is not null
+                     and extract(year from b.taken_at)::int < $2::int
+                     and ((extract(month from b.taken_at)::int = $3::int
+                           and extract(day from b.taken_at)::int = $4::int)
+                          or ($5 and extract(month from b.taken_at) = 2
+                                 and extract(day from b.taken_at) = 29))
+                   window w as (partition by extract(year from b.taken_at)
+                                order by b.taken_at, a.id)
+               ) t
+               where rn <= $6
+               order by year desc, rn"#,
+            user_id,
+            date.year(),
+            date.month() as i32,
+            date.day() as i32,
+            leap_day_too,
+            ON_THIS_DAY_PER_YEAR
+        )
+        .fetch_all(pool)
+        .await?;
+
+        let ids: Vec<i32> = picks.iter().map(|p| p.id).collect();
+        let mut rows: HashMap<i32, MediaListRow> = sqlx::query_as!(
+            MediaListRow,
+            // Nullability can't be inferred through any(), so it's spelled out.
+            r#"select a.id as "id!", a.uuid as "uuid!", a.user_id as "user_id!",
+                      a.filename as "filename!", a.filepath as "filepath!",
+                      a.media_type as "media_type!", a.created_at, a.updated_at, a.deleted_at,
+                      a.trashed_at, a.favorited_at, a.created_by, a.updated_by,
+                      to_jsonb(b) as media_metadata
+               from media a
+               left join media_metadata b on a.id = b.media_id and b.deleted_at is null
+               where a.deleted_at is null and a.trashed_at is null and a.user_id = $1
+                 and a.id = any($2::int[])"#,
+            user_id,
+            &ids
+        )
+        .fetch_all(pool)
+        .await?
+        .into_iter()
+        .map(|r| (r.id, r))
+        .collect();
+
+        let mut years: Vec<OnThisDayYearDto> = Vec::new();
+        for pick in picks {
+            let Some(row) = rows.remove(&pick.id) else {
+                continue; // deleted between the two queries
+            };
+            match years.last_mut() {
+                Some(y) if y.year == pick.year => y.items.push(row),
+                _ => years.push(OnThisDayYearDto {
+                    year: pick.year,
+                    years_ago: date.year() - pick.year,
+                    total: pick.year_total,
+                    items: vec![row],
+                }),
+            }
+        }
+
+        Ok(OnThisDayResponseDto { years })
     }
 
     /// The user's media, live or in the trash (so the trash can show thumbnails

@@ -14,8 +14,9 @@ use crate::media::{
     dtos::{
         CheckHashesPayloadDto, CheckHashesResponseDto, EmptyTrashResponseDto,
         MediaDetailResponseDto, MediaDownloadPayloadDto, MediaListPayloadDto, MediaListResponseDto,
-        MediaTimelinePayloadDto, MediaTimelineResponseDto, TrashListPayloadDto,
-        TrashListResponseDto, UploadResponseDto, MAX_HASHES_PER_REQUEST,
+        MediaTimelinePayloadDto, MediaTimelineResponseDto, OnThisDayPayloadDto,
+        OnThisDayResponseDto, TrashListPayloadDto, TrashListResponseDto, UploadResponseDto,
+        MAX_HASHES_PER_REQUEST,
     },
     enums::media_type_enum::MediaTypeEnum,
     models::{MediaMetadataModel, MediaModel},
@@ -191,6 +192,17 @@ pub async fn get_media_timeline(
 ) -> Result<Json<MediaTimelineResponseDto>, AppError> {
     Ok(Json(
         MediaService::media_timeline(&state.db, user.id, payload, None).await?,
+    ))
+}
+
+/// Photos and videos taken on this day in earlier years.
+pub async fn get_on_this_day(
+    State(state): State<Arc<AppState>>,
+    Extension(user): Extension<UserModel>,
+    Json(payload): Json<OnThisDayPayloadDto>,
+) -> Result<Json<OnThisDayResponseDto>, AppError> {
+    Ok(Json(
+        MediaService::on_this_day(&state.db, user.id, payload.date).await?,
     ))
 }
 
