@@ -50,6 +50,8 @@ PostgreSQL · jsonwebtoken · ffmpeg
 | `POST` | `/media/timeline` | The library's months, for jumping to a date: `{"sort"?, "favorites"?, "tz"?}` returns `{"months": [{"year", "month", "count", "offset"}]}` |
 | `POST` | `/media/places` | Every located item, newest first, for a map: `{"favorites"?, "media_type"?, "q"?}` returns `{"points": [{"id", "lat", "lng"}]}` |
 | `POST` | `/media/on-this-day` | Photos and videos taken on this day in earlier years: `{"date": "YYYY-MM-DD"}` (the client's today) returns `{"years": [{"year", "years_ago", "total", "items"}]}`, newest year first, at most 12 items per year |
+| `POST` | `/media/zip` | Prepare a zip download: `{"media_ids": [...]}` (≤ 10,000; trashed items allowed) or `{"album_id"}`, optional `"name"`; returns `201` with `{"token", "filename", "count"}` |
+| `GET` | `/media/zip/{token}` | Download the prepared zip (valid 15 minutes, for the same user) |
 | `POST` | `/media/check-hashes` | Which files are already backed up: `{"hashes": [sha256…]}` (≤ 500, lowercase hex) returns `{"existing": [{"hash", "media_id"}]}` |
 | `GET` | `/media/{id}` | Media details and metadata |
 | `DELETE` | `/media/{id}` | Move media to the trash (`204`). Files are kept until it is deleted for good |
@@ -97,6 +99,14 @@ requesting that offset starts the list at that month. A month is taken from the 
 recorded (no time zone conversion), or else from the upload time in `tz`, an IANA zone name such
 as `"Asia/Kathmandu"` (default UTC; unknown zones are `400`). Items with no date at all form a
 month with `null` year and month.
+
+Zip downloads stream as they are built, so any size works without temporary disk space. Files are
+stored uncompressed (photos and videos are already compressed) under their original names
+(`IMG_1.jpg`, `IMG_1 (2).jpg`, … for repeats), dated by when they were taken; an album is in
+date-taken order. Originals that can't be read are listed in `MISSING FILES.txt` inside the zip.
+macOS Archive Utility (double-clicking in Finder) can't open a zip holding a single file over
+4 GB, which is a limitation of that tool; `unzip` in Terminal, The Unarchiver and other zip tools
+open it fine.
 
 Locations come from a photo's EXIF GPS (JPEG, HEIC, …) or a video's ISO 6709 location tag (the
 `com.apple.quicktime.location.ISO6709` key iPhones write, or `location`). They are read at upload

@@ -3490,3 +3490,202 @@ async fn places_reads_locations_and_filters_by_area(pool: PgPool) {
         "checked rows are not read again"
     );
 }
+
+// ---------------------------------------------------------------- zip downloads
+
+/// `(name, contents)` of each file in a zip, in order.
+fn unzip(bytes: &[u8]) -> Vec<(String, Vec<u8>)> {
+    use std::io::Read;
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
+    (0..archive.len())
+        .map(|i| {
+            let mut file = archive.by_index(i).unwrap();
+            let mut data = Vec::new();
+            file.read_to_end(&mut data).unwrap();
+            (file.name().unwrap().to_string(), data)
+        })
+        .collect()
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn zip_downloads_selections_and_albums(pool: PgPool) {
+    let app = test_app(pool.clone());
+    let (alice, _) = app.user("alice").await;
+    let (bob, _) = app.user("bob").await;
+
+    // Two different photos that were both called beach.png, and a third.
+    let (one, two, three) = (png_variant(11), png_variant(22), png_variant(33));
+    let a = app.upload_one(&alice, "beach.png", &one).await["media_id"]
+        .as_i64()
+        .unwrap();
+    let b = app.upload_one(&alice, "beach.png", &two).await["media_id"]
+        .as_i64()
+        .unwrap();
+    let c = app.upload_one(&alice, "sunset.png", &three).await["media_id"]
+        .as_i64()
+        .unwrap();
+
+    let prepare = |token: String, body: Value| {
+        let app = &app;
+        async move {
+            app.json(Method::POST, "/media/zip", &token, Some(body))
+                .await
+        }
+    };
+    let fetch = |token: String, zip_token: String| {
+        let app = &app;
+        async move {
+            app.request(
+                Method::GET,
+                &format!("/media/zip/{zip_token}"),
+                Some(&token),
+                None,
+                &[],
+            )
+            .await
+        }
+    };
+
+    // A selection keeps its order; same names get " (2)".
+    let res = prepare(alice.clone(), json!({ "media_ids": [c, a, b, a, 999999] })).await;
+    assert_eq!(res.status, StatusCode::CREATED, "{:?}", res.json());
+    let prepared = res.json();
+    assert_eq!(prepared["count"], 3);
+    let filename = prepared["filename"].as_str().unwrap().to_string();
+    assert!(
+        filename.starts_with("Photos ") && filename.ends_with(".zip"),
+        "{filename}"
+    );
+    let token = prepared["token"].as_str().unwrap().to_string();
+
+    let res = fetch(alice.clone(), token.clone()).await;
+    assert_eq!(res.status, StatusCode::OK);
+    assert_eq!(res.headers[header::CONTENT_TYPE], "application/zip");
+    let disposition = res.headers[header::CONTENT_DISPOSITION].to_str().unwrap();
+    assert!(
+        disposition.starts_with("attachment;") && disposition.contains(".zip"),
+        "{disposition}"
+    );
+    assert_eq!(
+        unzip(&res.body),
+        vec![
+            ("sunset.png".to_string(), three.clone()),
+            ("beach.png".to_string(), one.clone()),
+            ("beach (2).png".to_string(), two.clone()),
+        ]
+    );
+    // Fetching again works until it expires (e.g. a retried download).
+    assert_eq!(
+        fetch(alice.clone(), token.clone()).await.status,
+        StatusCode::OK
+    );
+
+    // Only the owner can fetch it, or zip their media.
+    assert_eq!(
+        fetch(bob.clone(), token.clone()).await.status,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        fetch(alice.clone(), "nope".into()).await.status,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        prepare(bob.clone(), json!({ "media_ids": [a] }))
+            .await
+            .status,
+        StatusCode::NOT_FOUND
+    );
+
+    // An album, by name, oldest first; trashed items are left out.
+    let album = app
+        .json(
+            Method::POST,
+            "/albums",
+            &alice,
+            Some(json!({ "name": "Trip: Pokhara" })),
+        )
+        .await
+        .json()["id"]
+        .as_i64()
+        .unwrap();
+    app.json(
+        Method::POST,
+        &format!("/albums/{album}/media"),
+        &alice,
+        Some(json!({ "media_ids": [a, b, c] })),
+    )
+    .await;
+    for (id, taken) in [
+        (a, "2024-01-02 00:00:00"),
+        (b, "2024-01-01 00:00:00"),
+        (c, "2024-01-03 00:00:00"),
+    ] {
+        sqlx::query("update media_metadata set taken_at = $2::timestamp where media_id = $1")
+            .bind(id as i32)
+            .bind(taken)
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+    assert_eq!(
+        app.status(Method::DELETE, &format!("/media/{c}"), &alice)
+            .await,
+        StatusCode::NO_CONTENT
+    );
+    let prepared = prepare(alice.clone(), json!({ "album_id": album }))
+        .await
+        .json();
+    assert_eq!(prepared["filename"], "Trip_ Pokhara.zip");
+    assert_eq!(prepared["count"], 2);
+    let res = fetch(alice.clone(), prepared["token"].as_str().unwrap().into()).await;
+    let names: Vec<String> = unzip(&res.body).into_iter().map(|e| e.0).collect();
+    assert_eq!(names, ["beach.png", "beach (2).png"]);
+    let disposition = res.headers[header::CONTENT_DISPOSITION].to_str().unwrap();
+    assert!(
+        disposition.contains("filename*=UTF-8''Trip_%20Pokhara.zip"),
+        "{disposition}"
+    );
+    assert_eq!(
+        prepare(bob.clone(), json!({ "album_id": album }))
+            .await
+            .status,
+        StatusCode::NOT_FOUND
+    );
+
+    // A trashed item can still be zipped by id (the trash can download it).
+    let prepared = prepare(alice.clone(), json!({ "media_ids": [c], "name": "x/y" }))
+        .await
+        .json();
+    assert_eq!(prepared["filename"], "x_y.zip");
+
+    // An original missing from disk is listed instead of failing the zip.
+    let stored: String = sqlx::query_scalar("select filepath from media where id = $1")
+        .bind(a as i32)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    std::fs::remove_file(&stored).unwrap();
+    let prepared = prepare(alice.clone(), json!({ "media_ids": [a, b] }))
+        .await
+        .json();
+    let files = unzip(
+        &fetch(alice.clone(), prepared["token"].as_str().unwrap().into())
+            .await
+            .body,
+    );
+    assert_eq!(files[0], ("beach (2).png".to_string(), two));
+    assert_eq!(files[1].0, "MISSING FILES.txt");
+    assert!(String::from_utf8_lossy(&files[1].1).contains("beach.png"));
+
+    for body in [
+        json!({ "media_ids": [] }),
+        json!({}),
+        json!({ "media_ids": [a], "album_id": album }),
+    ] {
+        assert_eq!(
+            prepare(alice.clone(), body.clone()).await.status,
+            StatusCode::BAD_REQUEST,
+            "{body}"
+        );
+    }
+}

@@ -16,13 +16,14 @@ use crate::media::{
         MediaDetailResponseDto, MediaDownloadPayloadDto, MediaListPayloadDto, MediaListResponseDto,
         MediaTimelinePayloadDto, MediaTimelineResponseDto, OnThisDayPayloadDto,
         OnThisDayResponseDto, PlacesPayloadDto, PlacesResponseDto, TrashListPayloadDto,
-        TrashListResponseDto, UploadResponseDto, MAX_HASHES_PER_REQUEST,
+        TrashListResponseDto, UploadResponseDto, ZipPayloadDto, ZipPreparedDto,
+        MAX_HASHES_PER_REQUEST,
     },
     enums::media_type_enum::MediaTypeEnum,
     models::{MediaMetadataModel, MediaModel},
     services::{
         DownloadService, FileService, MediaMetadataService, MediaService, PhotoService,
-        ThumbnailService, TrashService, UploadService,
+        ThumbnailService, TrashService, UploadService, ZipService,
     },
 };
 use crate::user::models::UserModel;
@@ -215,6 +216,39 @@ pub async fn get_places(
     Ok(Json(
         MediaService::places(&state.db, user.id, payload).await?,
     ))
+}
+
+/// Prepares a zip of some items or an album; fetch it with `download_zip`.
+pub async fn prepare_zip(
+    State(state): State<Arc<AppState>>,
+    Extension(user): Extension<UserModel>,
+    Json(payload): Json<ZipPayloadDto>,
+) -> Result<(StatusCode, Json<ZipPreparedDto>), AppError> {
+    let (token, filename, count) = ZipService::prepare(
+        &state.db,
+        user.id,
+        payload.media_ids,
+        payload.album_id,
+        payload.name.as_deref(),
+    )
+    .await?;
+    Ok((
+        StatusCode::CREATED,
+        Json(ZipPreparedDto {
+            token,
+            filename,
+            count,
+        }),
+    ))
+}
+
+/// Streams a prepared zip.
+pub async fn download_zip(
+    State(state): State<Arc<AppState>>,
+    Extension(user): Extension<UserModel>,
+    Path(token): Path<String>,
+) -> Result<Response, AppError> {
+    ZipService::download(&state.db, user.id, &token).await
 }
 
 pub async fn get_media_detail(
