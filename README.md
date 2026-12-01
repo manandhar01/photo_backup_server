@@ -57,6 +57,7 @@ PostgreSQL · jsonwebtoken · ffmpeg
 | `DELETE` | `/media/{id}` | Move media to the trash (`204`). Files are kept until it is deleted for good |
 | `POST` | `/media/{id}/favorite` | Mark as a favourite (`204`, idempotent) |
 | `DELETE` | `/media/{id}/favorite` | Unmark as a favourite (`204`, idempotent) |
+| `POST` | `/media/{id}/rotate` | Turn a photo: `{"by": 90}` (clockwise), `-90` or `180`; returns `{"rotation"}` (0, 90, 180 or 270) |
 | `POST` | `/media/{id}/restore` | Take media out of the trash (`204`) |
 | `DELETE` | `/media/{id}/permanent` | Delete trashed media and its files for good (`204`; `409` if it isn't in the trash) |
 | `POST` | `/media/trash/list` | List the trash, most recently trashed first (`limit`, `offset`); includes `retention_days` |
@@ -99,6 +100,10 @@ requesting that offset starts the list at that month. A month is taken from the 
 recorded (no time zone conversion), or else from the upload time in `tz`, an IANA zone name such
 as `"Asia/Kathmandu"` (default UTC; unknown zones are `400`). Items with no date at all form a
 month with `null` year and month.
+
+Rotating a photo stores the turn (`rotation` in lists and details, `cover_rotation` on albums,
+on top of the file's own EXIF orientation) and remakes its thumbnail; previews are made per
+rotation. The original file is never changed, so downloads and zips are the untouched original.
 
 Zip downloads stream as they are built, so any size works without temporary disk space. Files are
 stored uncompressed (photos and videos are already compressed) under their original names

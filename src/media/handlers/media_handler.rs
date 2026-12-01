@@ -15,9 +15,9 @@ use crate::media::{
         CheckHashesPayloadDto, CheckHashesResponseDto, EmptyTrashResponseDto,
         MediaDetailResponseDto, MediaDownloadPayloadDto, MediaListPayloadDto, MediaListResponseDto,
         MediaTimelinePayloadDto, MediaTimelineResponseDto, OnThisDayPayloadDto,
-        OnThisDayResponseDto, PlacesPayloadDto, PlacesResponseDto, TrashListPayloadDto,
-        TrashListResponseDto, UploadResponseDto, ZipPayloadDto, ZipPreparedDto,
-        MAX_HASHES_PER_REQUEST,
+        OnThisDayResponseDto, PlacesPayloadDto, PlacesResponseDto, RotatePayloadDto,
+        RotateResponseDto, TrashListPayloadDto, TrashListResponseDto, UploadResponseDto,
+        ZipPayloadDto, ZipPreparedDto, MAX_HASHES_PER_REQUEST,
     },
     enums::media_type_enum::MediaTypeEnum,
     models::{MediaMetadataModel, MediaModel},
@@ -145,17 +145,20 @@ pub async fn get_preview(
         .and_then(|m| m.mime_type.clone())
         .unwrap_or_default();
 
-    if PhotoService::is_browser_displayable(&mime_type) {
+    // Unrotated photos browsers can show are served as they are.
+    if media.rotation == 0 && PhotoService::is_browser_displayable(&mime_type) {
         return DownloadService::stream_media(media, metadata, headers).await;
     }
 
-    let preview_path = FileService::preview_path(&state.upload_dir, &user, &media.filename)?;
+    let preview_path =
+        FileService::preview_path(&state.upload_dir, &user, &media.filename, media.rotation)?;
 
     if !fs::try_exists(&preview_path).await? {
         PhotoService::generate_photo_preview(
             &media.filepath,
             preview_path.clone(),
             expected_dims(&metadata),
+            media.rotation,
         )
         .await?;
     }
@@ -261,6 +264,35 @@ pub async fn get_media_detail(
     let albums = AlbumService::albums_for_media(&state.db, user.id, media.id).await?;
 
     Ok(Json((media, metadata, albums).into()))
+}
+
+/// Turns a photo (live or trashed); its thumbnail and previews follow,
+/// the original is left untouched.
+pub async fn rotate_media(
+    State(state): State<Arc<AppState>>,
+    Extension(user): Extension<UserModel>,
+    Path(id): Path<i32>,
+    Json(payload): Json<RotatePayloadDto>,
+) -> Result<Json<RotateResponseDto>, AppError> {
+    let media = owned_media(&state, id, &user).await?;
+    if media.media_type != MediaTypeEnum::Photo {
+        return Err(AppError::BadRequest("Only photos can be rotated".into()));
+    }
+
+    let rotation = MediaService::rotate(&state.db, id, user.id, payload.by)
+        .await?
+        .ok_or_else(|| AppError::NotFound("Media not found".into()))?;
+
+    // Remake the thumbnail now, so the next request (with the new URL)
+    // doesn't wait. Rotated previews are made on first view.
+    let media = MediaModel { rotation, ..media };
+    let thumbnail_path = FileService::thumbnail_path(&state.upload_dir, &user, &media.filename)?;
+    let metadata = optional_metadata(&state, media.id).await?;
+    if let Err(e) = ThumbnailService::generate(&media, &metadata, thumbnail_path).await {
+        tracing::warn!("Couldn't remake the thumbnail of {id} after rotating: {e:?}");
+    }
+
+    Ok(Json(RotateResponseDto { rotation }))
 }
 
 /// Marks media (live or in the trash) as a favourite. Idempotent.

@@ -3,6 +3,7 @@ use std::collections::HashMap;
 
 use crate::auth::services::AuthService;
 use crate::errors::app_error::AppError;
+use crate::media::enums::media_type_enum::MediaTypeEnum;
 use crate::media::{
     dtos::{
         BoundsDto, ExistingHashDto, MediaKind, MediaListPayloadDto, MediaListResponseDto,
@@ -344,7 +345,7 @@ impl MediaService {
         )?;
 
         let points = sqlx::query!(
-            r#"select a.id, b.latitude as "lat!", b.longitude as "lng!"
+            r#"select a.id, b.latitude as "lat!", b.longitude as "lng!", a.rotation
                from media a
                join media_metadata b on a.id = b.media_id and b.deleted_at is null
                where a.deleted_at is null and a.trashed_at is null and a.user_id = $1
@@ -368,6 +369,7 @@ impl MediaService {
             id: r.id,
             lat: r.lat,
             lng: r.lng,
+            rotation: r.rotation,
         })
         .collect();
 
@@ -421,7 +423,8 @@ impl MediaService {
             r#"select a.id as "id!", a.uuid as "uuid!", a.user_id as "user_id!",
                       a.filename as "filename!", a.filepath as "filepath!",
                       a.media_type as "media_type!", a.created_at, a.updated_at, a.deleted_at,
-                      a.trashed_at, a.favorited_at, a.created_by, a.updated_by,
+                      a.trashed_at, a.favorited_at, a.rotation as "rotation!", a.created_by,
+                      a.updated_by,
                       to_jsonb(b) as media_metadata
                from media a
                left join media_metadata b on a.id = b.media_id and b.deleted_at is null
@@ -472,6 +475,32 @@ impl MediaService {
         .await?;
 
         Ok(media)
+    }
+
+    /// Turns the user's photo by `by` degrees clockwise (90, -90 or 180);
+    /// returns its new rotation, or `None` if there's no such photo.
+    pub async fn rotate(
+        pool: &sqlx::PgPool,
+        id: i32,
+        user_id: i32,
+        by: i16,
+    ) -> Result<Option<i16>, AppError> {
+        if !matches!(by, 90 | -90 | 180 | -180 | 270 | -270) {
+            return Err(AppError::BadRequest("by must be 90, -90 or 180".into()));
+        }
+        let rotation = sqlx::query_scalar!(
+            r#"update media
+               set rotation = ((rotation + $3) % 360 + 360) % 360
+               where id = $1 and user_id = $2 and deleted_at is null and media_type = $4
+               returning rotation"#,
+            id,
+            user_id,
+            by,
+            MediaTypeEnum::Photo as i32
+        )
+        .fetch_optional(pool)
+        .await?;
+        Ok(rotation)
     }
 
     /// Marks or unmarks the user's media (live or trashed) as a favourite.

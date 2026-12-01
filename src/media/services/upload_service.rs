@@ -351,11 +351,12 @@ impl UploadService {
                 // first view doesn't wait for a conversion.
                 if !PhotoService::is_browser_displayable(&mime_type) {
                     let preview_path =
-                        FileService::preview_path(&state.upload_dir, user, file_name)?;
+                        FileService::preview_path(&state.upload_dir, user, file_name, 0)?;
                     if let Err(e) = PhotoService::generate_photo_preview(
                         &final_path_str,
                         preview_path,
                         expected,
+                        0,
                     )
                     .await
                     {
@@ -368,6 +369,7 @@ impl UploadService {
                         &final_path_str,
                         thumbnail_path,
                         expected,
+                        0,
                     )
                     .await,
                 )
@@ -424,13 +426,7 @@ impl UploadService {
         fs::rename(new_file, &stored).await?;
 
         // The thumbnail and preview may have been made from the damaged copy.
-        for derived in [
-            FileService::thumbnail_path(&state.upload_dir, user, &existing.filename),
-            FileService::preview_path(&state.upload_dir, user, &existing.filename),
-        ]
-        .into_iter()
-        .flatten()
-        {
+        for derived in FileService::derived_paths(&state.upload_dir, user, &existing.filename) {
             let _ = fs::remove_file(derived).await;
         }
 

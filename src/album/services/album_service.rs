@@ -47,14 +47,19 @@ impl AlbumService {
     ) -> Result<Vec<AlbumDto>, sqlx::Error> {
         sqlx::query_as!(
             AlbumDto,
-            r#"with live as (
+            r#"select x.id as "id!", x.name as "name!", x.created_at as "created_at!",
+                      x.updated_at as "updated_at!", x.item_count as "item_count!",
+                      x.cover_media_id, x.cover_chosen as "cover_chosen!",
+                      coalesce((select m.rotation from media m where m.id = x.cover_media_id), 0)::int2
+                          as "cover_rotation!"
+               from (with live as (
                    select am.album_id, am.media_id, am.added_at
                    from album_media am
                    join media m on m.id = am.media_id
                    where m.deleted_at is null and m.trashed_at is null
                )
                select al.id, al.name, al.created_at, al.updated_at,
-                      (select count(*) from live where live.album_id = al.id) as "item_count!",
+                      (select count(*) from live where live.album_id = al.id) as item_count,
                       coalesce(
                           (select live.media_id from live
                            where live.album_id = al.id and live.media_id = al.cover_media_id),
@@ -63,10 +68,11 @@ impl AlbumService {
                       ) as cover_media_id,
                       exists (select 1 from live
                               where live.album_id = al.id
-                                and live.media_id = al.cover_media_id) as "cover_chosen!"
+                                and live.media_id = al.cover_media_id) as cover_chosen
                from albums al
                where al.user_id = $1 and ($2::int is null or al.id = $2)
-               order by al.updated_at desc, al.id desc"#,
+               ) x
+               order by x.updated_at desc, x.id desc"#,
             user_id,
             album_id
         )

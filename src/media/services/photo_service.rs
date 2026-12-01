@@ -131,12 +131,26 @@ impl PhotoService {
     }
 
     /// Writes an upright WebP thumbnail (see ThumbnailService).
+    /// `img` turned clockwise by `rotation` degrees (0, 90, 180 or 270).
+    pub fn rotate(img: DynamicImage, rotation: i16) -> DynamicImage {
+        match rotation {
+            90 => img.rotate90(),
+            180 => img.rotate180(),
+            270 => img.rotate270(),
+            _ => img,
+        }
+    }
+
     pub async fn generate_photo_thumbnail(
         filepath: &str,
         thumbnail_path: PathBuf,
         expected: Option<(u32, u32)>,
+        rotation: i16,
     ) -> Result<PathBuf, AppError> {
-        let img = Self::load_upright(filepath, THUMBNAIL_SIZE, expected).await?;
+        let img = Self::rotate(
+            Self::load_upright(filepath, THUMBNAIL_SIZE, expected).await?,
+            rotation,
+        );
 
         tokio::task::spawn_blocking(move || {
             ThumbnailService::write(&thumbnail_path, &img).map_err(ThumbnailService::failed)
@@ -151,8 +165,12 @@ impl PhotoService {
         filepath: &str,
         preview_path: PathBuf,
         expected: Option<(u32, u32)>,
+        rotation: i16,
     ) -> Result<PathBuf, AppError> {
-        let img = Self::load_upright(filepath, PREVIEW_MAX_DIM, expected).await?;
+        let img = Self::rotate(
+            Self::load_upright(filepath, PREVIEW_MAX_DIM, expected).await?,
+            rotation,
+        );
 
         tokio::task::spawn_blocking(move || -> Result<PathBuf, AppError> {
             if let Some(parent) = preview_path.parent() {

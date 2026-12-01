@@ -20,6 +20,8 @@ pub struct MediaDetailResponseDto {
     pub deleted_at: Option<DateTime<Utc>>,
     pub trashed_at: Option<DateTime<Utc>>,
     pub favorited_at: Option<DateTime<Utc>>,
+    /// Clockwise degrees the user turned a photo by.
+    pub rotation: i16,
     pub created_by: Option<i32>,
     pub updated_by: Option<i32>,
     pub metadata: Option<MediaMetadataModel>,
@@ -49,6 +51,7 @@ impl From<(MediaModel, Option<MediaMetadataModel>, Vec<AlbumRefDto>)> for MediaD
             deleted_at: media.deleted_at,
             trashed_at: media.trashed_at,
             favorited_at: media.favorited_at,
+            rotation: media.rotation,
             created_by: media.created_by,
             updated_by: media.updated_by,
             metadata,

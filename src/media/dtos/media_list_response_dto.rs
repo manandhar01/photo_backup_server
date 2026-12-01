@@ -40,6 +40,8 @@ pub struct MediaListRow {
     pub deleted_at: Option<DateTime<Utc>>,
     pub trashed_at: Option<DateTime<Utc>>,
     pub favorited_at: Option<DateTime<Utc>>,
+    /// Clockwise degrees the user turned a photo by.
+    pub rotation: i16,
     pub created_by: Option<i32>,
     pub updated_by: Option<i32>,
 
