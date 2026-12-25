@@ -112,6 +112,11 @@ routes) gets `408`.
 requests 5 seconds, then unfinished changes 3 more. It is always gone within 10. Uploads that are cut
 off continue where they were once the client sends the missing chunks.
 
+Background work ends at the signal, and so do the programs it runs (`ffmpeg`, `pg_dump`). A video
+conversion that is cut off starts over at the next start. A scan or backup is recorded as
+interrupted: a scheduled one runs again at the next start, one started by hand must be started
+again. Files a backup had already copied stay and aren't copied again.
+
 **Registering.** The first account can always be registered; after that registration is closed
 (`403`) unless `ALLOW_REGISTRATION=true`. So register your own account right after the first start,
 before others can reach the server. Deleting accounts doesn't open it again.
@@ -319,7 +324,7 @@ value. A setting left empty is the same as one left out.
 | `BACKUP_INTERVAL_HOURS` | `24` | Hours between backups (checked hourly; the first runs at startup). `0` = only when started by hand |
 | `BACKUP_KEEP_DUMPS` | `14` | Database copies to keep |
 | `BACKUP_KEEP_REMOVED_DAYS` | `30` | Days files deleted from the library stay in the backup's `removed/` folder |
-| `PG_DUMP_PATH` | `pg_dump` | The `pg_dump` program to use |
+| `PG_DUMP_PATH` | `pg_dump` | The `pg_dump` program to use. A script must start it with `exec`, so that it ends with the server |
 | `FRONTEND_ORIGIN` | any origin | Comma-separated addresses of web apps that may call the server, without a path |
 | `ALLOW_REGISTRATION` | `false` | `true` lets anyone who can reach the server make an account. Otherwise only the first account can be registered; see Registering above |
 | `TRUSTED_PROXIES` | none | Comma-separated IP addresses of reverse proxies whose `X-Forwarded-For` is believed; see Limits above |

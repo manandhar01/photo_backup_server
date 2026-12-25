@@ -1,7 +1,8 @@
+use crate::media::services::VideoService;
+use std::io;
 use std::{fs::File, io::BufReader, path::Path};
 
 use exif::{Exif, In, Tag, Value};
-use ffprobe::ffprobe;
 
 use crate::errors::app_error::AppError;
 use crate::media::enums::media_type_enum::MediaTypeEnum;
@@ -85,35 +86,31 @@ impl LocationService {
             .find_map(Self::from_iso6709)
     }
 
-    /// Reads a stored file's location. Blocking.
-    pub fn read_file(path: &Path, media_type: &MediaTypeEnum) -> Option<Location> {
-        match media_type {
+    /// Reads a stored file's location. An error if it was cut off by the server stopping.
+    pub async fn read_file(
+        path: &Path,
+        media_type: &MediaTypeEnum,
+    ) -> io::Result<Option<Location>> {
+        Ok(match media_type {
             MediaTypeEnum::Photo => {
-                let mut reader = BufReader::new(File::open(path).ok()?);
-                let exif = exif::Reader::new().read_from_container(&mut reader).ok()?;
-                Self::from_exif(&exif)
+                let path = path.to_path_buf();
+                tokio::task::spawn_blocking(move || {
+                    let mut reader = BufReader::new(File::open(path).ok()?);
+                    let exif = exif::Reader::new().read_from_container(&mut reader).ok()?;
+                    Self::from_exif(&exif)
+                })
+                .await?
             }
-            MediaTypeEnum::Video => {
-                let tags = ffprobe(path).ok()?.format.tags?;
-                Self::from_video_tags(&tags.extra)
-            }
+            MediaTypeEnum::Video => VideoService::probe(path)
+                .await?
+                .and_then(|probe| Self::from_video_tags(&probe.format.tags?.extra)),
             MediaTypeEnum::Unknown => None,
-        }
+        })
     }
 
-    /// Reads locations for media stored before they were read at upload,
-    /// in the background. Rows already checked are skipped, so it is cheap
-    /// to run on every start.
-    pub fn spawn_backfill(pool: sqlx::PgPool) {
-        tokio::spawn(async move {
-            match Self::backfill(&pool).await {
-                Ok(0) => {}
-                Ok(n) => tracing::info!("Read locations for {n} older item(s)"),
-                Err(e) => tracing::warn!("Location backfill stopped: {e:?}"),
-            }
-        });
-    }
-
+    /// Reads locations for media stored before they were read at upload. Rows already checked
+    /// are skipped, so it is cheap to run on every start.
+    ///
     /// Returns how many items were checked.
     pub async fn backfill(pool: &sqlx::PgPool) -> Result<usize, AppError> {
         let pending = sqlx::query!(
@@ -129,11 +126,7 @@ impl LocationService {
         let mut checked = 0;
         for row in pending {
             let media_type = MediaTypeEnum::from(row.media_type);
-            let path = row.filepath.clone();
-            let location =
-                tokio::task::spawn_blocking(move || Self::read_file(Path::new(&path), &media_type))
-                    .await
-                    .map_err(|_| AppError::internal())?;
+            let location = Self::read_file(Path::new(&row.filepath), &media_type).await?;
 
             sqlx::query!(
                 r#"update media_metadata

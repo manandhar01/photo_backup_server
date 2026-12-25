@@ -10,7 +10,6 @@
 
 use chrono::{DateTime, Utc};
 use sqlx::PgPool;
-use std::time::Duration;
 
 use crate::auth::{
     dtos::{LoginResponseDto, RefreshTokenPayloadDto, ReplacedTokenDto},
@@ -20,8 +19,6 @@ use crate::config::TokenSettings;
 use crate::errors::app_error::AppError;
 use crate::user::models::UserModel;
 use crate::utility::hex::to_hex;
-
-const CLEANUP_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
 
 pub struct RefreshTokenService {}
 
@@ -126,21 +123,6 @@ impl RefreshTokenService {
         .execute(pool)
         .await?;
         Ok(result.rows_affected())
-    }
-
-    /// Deletes expired rows at start-up and then once a day.
-    pub fn spawn_cleanup(pool: PgPool) {
-        tokio::spawn(async move {
-            let mut tick = tokio::time::interval(CLEANUP_INTERVAL);
-            loop {
-                tick.tick().await;
-                match Self::delete_expired(&pool).await {
-                    Ok(0) => {}
-                    Ok(n) => tracing::info!("Deleted {n} expired refresh token(s)"),
-                    Err(e) => tracing::warn!("Could not delete expired refresh tokens: {e}"),
-                }
-            }
-        });
     }
 }
 

@@ -111,8 +111,9 @@ pub async fn start_backup(
         ));
     };
 
-    let backup_id =
-        BackupService::spawn_backup(state.db.clone(), state.upload_dir.clone(), config).await?;
+    let backup_id = BackupService::start(&state.db).await?;
+    let tasks = state.changes.clone();
+    tasks.spawn(async move { BackupService::run(&state, &config, backup_id).await });
 
     Ok((
         StatusCode::ACCEPTED,
@@ -128,7 +129,9 @@ pub async fn start_integrity_scan(
     Extension(user): Extension<UserModel>,
 ) -> Result<(StatusCode, Json<StartScanResponseDto>), AppError> {
     state.ensure_admin(&user)?;
-    let scan_id = IntegrityService::spawn_scan(state.db.clone(), state.upload_dir.clone()).await?;
+    let scan_id = IntegrityService::start(&state.db).await?;
+    let tasks = state.changes.clone();
+    tasks.spawn(async move { IntegrityService::run(&state, scan_id).await });
 
     Ok((StatusCode::ACCEPTED, Json(StartScanResponseDto { scan_id })))
 }

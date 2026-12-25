@@ -178,26 +178,10 @@ impl ThumbnailService {
         Ok(filled)
     }
 
-    /// Converts thumbnails made before they were lossy, one at a time in the
-    /// background. Already-converted ones are skipped, so it is cheap to run
-    /// on every start. The thumbnail endpoint also converts on request, so
-    /// nothing waits for this.
-    pub fn spawn_upgrade(pool: sqlx::PgPool, upload_dir: PathBuf) {
-        tokio::spawn(async move {
-            match Self::upgrade_lossless(&pool, &upload_dir).await {
-                Ok(0) => {}
-                Ok(n) => tracing::info!("Converted {n} thumbnail(s) to lossy WebP"),
-                Err(e) => tracing::warn!("Thumbnail conversion stopped: {e:?}"),
-            }
-            // After conversion, so sizes are read from the final files.
-            match Self::backfill_sizes(&pool, &upload_dir).await {
-                Ok(0) => {}
-                Ok(n) => tracing::info!("Read the size of {n} thumbnail(s)"),
-                Err(e) => tracing::warn!("Reading thumbnail sizes stopped: {e:?}"),
-            }
-        });
-    }
-
+    /// Converts thumbnails made before they were lossy, one at a time. Already-converted ones
+    /// are skipped, so it is cheap to run on every start. The thumbnail endpoint also converts
+    /// on request, so nothing waits for this.
+    ///
     /// Returns how many thumbnails were converted.
     pub async fn upgrade_lossless(
         pool: &sqlx::PgPool,

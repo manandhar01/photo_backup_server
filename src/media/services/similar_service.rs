@@ -91,18 +91,9 @@ impl SimilarService {
         }
     }
 
-    /// Hashes photos stored before hashes were made, in the background.
-    /// Rows already checked are skipped, so it's cheap on every start.
-    pub fn spawn_backfill(pool: sqlx::PgPool, upload_dir: PathBuf) {
-        tokio::spawn(async move {
-            match Self::backfill(&pool, &upload_dir).await {
-                Ok(0) => {}
-                Ok(n) => tracing::info!("Hashed {n} older photo(s) for finding similar ones"),
-                Err(e) => tracing::warn!("Photo hashing stopped: {e:?}"),
-            }
-        });
-    }
-
+    /// Hashes photos stored before hashes were made. Rows already checked are skipped, so it's
+    /// cheap on every start.
+    ///
     /// Returns how many photos were checked.
     pub async fn backfill(pool: &sqlx::PgPool, upload_dir: &Path) -> Result<usize, AppError> {
         let users = sqlx::query_as!(UserModel, r#"select * from users"#)
