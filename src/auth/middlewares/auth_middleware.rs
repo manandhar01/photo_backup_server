@@ -32,7 +32,7 @@ pub async fn check_token(
         .and_then(|h| h.to_str().ok())
         .and_then(|h| h.strip_prefix("Bearer "))
         .ok_or_else(refused)?;
-    let claims = AuthService::validate_token(token).map_err(|_| refused())?;
+    let claims = AuthService::validate_token(&state.tokens, token).map_err(|_| refused())?;
     if claims.refresh != (kind == TokenKind::Refresh) {
         return Err(refused());
     }

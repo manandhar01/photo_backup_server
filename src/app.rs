@@ -17,11 +17,7 @@ use crate::auth::{
     services::{AttemptLimits, RefreshTokenService},
 };
 use crate::backup::services::{BackupConfig, BackupService};
-use crate::config::{
-    get_admin_emails, get_allow_registration, get_backup_config, get_frontend_origins,
-    get_integrity_scan_interval, get_min_free_bytes, get_trash_retention_days, get_trusted_proxies,
-    get_upload_dir, get_upload_temp_ttl, get_video_conversion_enabled,
-};
+use crate::config::{Settings, TokenSettings};
 use crate::device::routes::device_routes;
 use crate::errors::app_error::AppError;
 use crate::media::routes::media_routes;
@@ -36,13 +32,17 @@ use crate::user::{models::UserModel, routes::user_routes};
 #[derive(Debug, Clone)]
 pub struct AppState {
     pub db: PgPool,
+    pub tokens: TokenSettings,
     pub upload_dir: PathBuf,
+    pub max_chunk_bytes: usize,
     /// Days trashed media is kept before it is deleted for good.
     pub trash_retention_days: u32,
     /// Uploads are refused when they would leave less free space than this.
     pub min_free_bytes: u64,
     /// Time between scheduled integrity scans; `None` turns them off.
     pub integrity_scan_interval: Option<Duration>,
+    /// For clock times recorded without a zone (DEFAULT_TIMEZONE).
+    pub timezone: chrono_tz::Tz,
     /// `None` when BACKUP_DIR is not set.
     pub backup: Option<BackupConfig>,
     /// Wakes the background video converter (see PlaybackService).
@@ -93,20 +93,12 @@ pub async fn migrate(pool: &sqlx::PgPool) -> Result<(), sqlx::migrate::MigrateEr
     sqlx::migrate!().run(pool).await
 }
 
-pub async fn create_app() -> Router {
-    let trusted_proxies = match get_trusted_proxies() {
-        Ok(proxies) => proxies,
-        Err(e) => {
-            tracing::error!("The server didn't start: {e}");
-            std::process::exit(1)
-        }
-    };
-    let database_url = std::env::var("DATABASE_URL").expect("DATABASE_URL must be set");
+pub async fn create_app(settings: Settings) -> Router {
     let pool = match PgPoolOptions::new()
         .max_connections(10)
         // The default, 30 s, is as long as the phone app waits: it would never get the answer.
         .acquire_timeout(std::time::Duration::from_secs(10))
-        .connect(&database_url)
+        .connect(settings.database_url.expose())
         .await
     {
         Ok(pool) => {
@@ -126,17 +118,20 @@ pub async fn create_app() -> Router {
 
     let state = Arc::new(AppState {
         db: pool,
-        upload_dir: get_upload_dir(),
-        trash_retention_days: get_trash_retention_days(),
-        min_free_bytes: get_min_free_bytes(),
-        integrity_scan_interval: get_integrity_scan_interval(),
-        backup: get_backup_config(),
+        tokens: settings.tokens,
+        upload_dir: settings.upload_dir,
+        max_chunk_bytes: settings.max_chunk_bytes,
+        trash_retention_days: settings.trash_retention_days,
+        min_free_bytes: settings.min_free_bytes,
+        integrity_scan_interval: settings.integrity_scan_interval,
+        timezone: settings.timezone,
+        backup: settings.backup,
         playback: PlaybackQueue::default(),
         dates: DateQueue::default(),
         uploads: UploadFinisher::default(),
-        admin_emails: get_admin_emails(),
-        trusted_proxies,
-        allow_registration: get_allow_registration(),
+        admin_emails: settings.admin_emails,
+        trusted_proxies: settings.trusted_proxies,
+        allow_registration: settings.allow_registration,
         attempts: Default::default(),
     });
     if state.admin_emails.is_empty() {
@@ -158,13 +153,13 @@ pub async fn create_app() -> Router {
 
     // Started here rather than in build_router so tests don't spawn them.
     RefreshTokenService::spawn_cleanup(state.db.clone());
-    CleanupService::spawn_upload_temp_sweeper(state.upload_dir.clone(), get_upload_temp_ttl());
+    CleanupService::spawn_upload_temp_sweeper(state.upload_dir.clone(), settings.upload_temp_ttl);
     FinishService::spawn_worker(state.clone());
     ThumbnailService::spawn_upgrade(state.db.clone(), state.upload_dir.clone());
     LocationService::spawn_backfill(state.db.clone());
-    CaptureDateService::spawn_worker(state.db.clone(), state.dates.clone());
+    CaptureDateService::spawn_worker(state.db.clone(), state.dates.clone(), state.timezone);
     SimilarService::spawn_backfill(state.db.clone(), state.upload_dir.clone());
-    if get_video_conversion_enabled() {
+    if settings.video_conversion {
         PlaybackService::spawn_worker(
             state.db.clone(),
             state.upload_dir.clone(),
@@ -196,7 +191,7 @@ pub async fn create_app() -> Router {
         None => tracing::warn!("BACKUP_DIR is not set: the server is not backing itself up"),
     }
 
-    build_router(state).layer(cors_layer())
+    build_router(state).layer(cors_layer(settings.frontend_origins))
 }
 
 pub fn build_router(state: Arc<AppState>) -> Router {
@@ -212,18 +207,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .method_not_allowed_fallback(async || AppError::MethodNotAllowed)
 }
 
-pub(crate) fn cors_layer() -> CorsLayer {
-    let origins: Vec<HeaderValue> = get_frontend_origins()
-        .iter()
-        .filter_map(|origin| match origin.parse() {
-            Ok(value) => Some(value),
-            Err(_) => {
-                tracing::warn!("Ignoring invalid FRONTEND_ORIGIN entry: {origin}");
-                None
-            }
-        })
-        .collect();
-
+pub(crate) fn cors_layer(origins: Vec<HeaderValue>) -> CorsLayer {
     if origins.is_empty() {
         tracing::warn!("FRONTEND_ORIGIN is not set; CORS allows any origin");
         return CorsLayer::very_permissive();
@@ -256,14 +240,11 @@ mod tests {
 
     #[tokio::test]
     async fn allow_list_cors_permits_authorized_requests() {
-        std::env::set_var(
-            "FRONTEND_ORIGIN",
-            "http://localhost:3000, https://photos.example.com",
-        );
+        let origins = ["http://localhost:3000", "https://photos.example.com"];
 
         let app = Router::new()
             .route("/media/list", post(|| async { "ok" }))
-            .layer(cors_layer());
+            .layer(cors_layer(origins.map(HeaderValue::from_static).into()));
 
         let preflight = Request::builder()
             .method(Method::OPTIONS)

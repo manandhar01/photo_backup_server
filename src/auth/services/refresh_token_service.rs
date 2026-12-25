@@ -16,7 +16,7 @@ use crate::auth::{
     dtos::{LoginResponseDto, RefreshTokenPayloadDto, ReplacedTokenDto},
     services::AuthService,
 };
-use crate::config::get_refresh_token_expiry;
+use crate::config::TokenSettings;
 use crate::errors::app_error::AppError;
 use crate::user::models::UserModel;
 use crate::utility::hex::to_hex;
@@ -27,13 +27,17 @@ pub struct RefreshTokenService {}
 
 impl RefreshTokenService {
     /// The first tokens of a new sign-in.
-    pub fn sign_in(user: &UserModel) -> Result<LoginResponseDto, AppError> {
-        Self::token_pair(user, uuid::Uuid::new_v4().to_string(), None)
+    pub fn sign_in(
+        settings: &TokenSettings,
+        user: &UserModel,
+    ) -> Result<LoginResponseDto, AppError> {
+        Self::token_pair(settings, user, uuid::Uuid::new_v4().to_string(), None)
     }
 
     /// Exchanges a refresh token for new tokens. `Unauthorized` if it no longer works.
     pub async fn exchange(
         pool: &PgPool,
+        settings: &TokenSettings,
         user: &UserModel,
         current: &RefreshTokenPayloadDto,
     ) -> Result<LoginResponseDto, AppError> {
@@ -61,32 +65,36 @@ impl RefreshTokenService {
             hash,
             exp: current.claims.exp,
         };
-        Self::token_pair(user, sign_in, Some(replaces))
+        Self::token_pair(settings, user, sign_in, Some(replaces))
     }
 
     /// Ends the whole sign-in `current` belongs to: that token, those before it, and any other
     /// given out for them. Not an error if it has already ended.
     pub async fn log_out(
         pool: &PgPool,
+        settings: &TokenSettings,
         user: &UserModel,
         current: &RefreshTokenPayloadDto,
     ) -> Result<(), AppError> {
         // Remembered for as long as any of its tokens could be valid.
-        let newest = Utc::now() + chrono::Duration::seconds(get_refresh_token_expiry());
+        let newest = Utc::now() + chrono::Duration::seconds(settings.refresh_seconds);
         let until = newest.max(time(current.claims.exp));
         Self::end(pool, user.id, &sign_in_hash(&sign_in_id(current)), until).await
     }
 
     fn token_pair(
+        settings: &TokenSettings,
         user: &UserModel,
         sign_in: String,
         replaces: Option<ReplacedTokenDto>,
     ) -> Result<LoginResponseDto, AppError> {
         Ok(LoginResponseDto {
-            access_token: AuthService::generate_access_token(user.id)
+            access_token: AuthService::generate_access_token(settings, user.id)
                 .map_err(|_| AppError::internal())?,
-            refresh_token: AuthService::generate_refresh_token(user.id, sign_in, replaces)
-                .map_err(|_| AppError::internal())?,
+            refresh_token: AuthService::generate_refresh_token(
+                settings, user.id, sign_in, replaces,
+            )
+            .map_err(|_| AppError::internal())?,
         })
     }
 

@@ -1,6 +1,4 @@
 use core::net::SocketAddr;
-use dotenvy::dotenv;
-use std::env;
 use tokio::net::TcpListener;
 use tracing_subscriber::EnvFilter;
 
@@ -19,22 +17,25 @@ mod test;
 mod user;
 mod utility;
 
-use crate::app::create_app;
+use crate::{app::create_app, config::Settings};
 
 #[tokio::main]
 async fn main() {
-    dotenv().ok();
-
     tracing_subscriber::fmt()
         .with_env_filter(EnvFilter::new("info"))
         .init();
 
-    let app = create_app().await;
+    let settings = match Settings::from_env() {
+        Ok(settings) => settings,
+        Err(e) => {
+            tracing::error!("The server didn't start: {e}");
+            std::process::exit(1)
+        }
+    };
+    let port = settings.port;
+    let app = create_app(settings).await;
 
-    let port = env::var("PORT").unwrap_or_else(|_| "3000".to_string());
-    let addr = format!("0.0.0.0:{port}");
-
-    let listener = TcpListener::bind(&addr).await.unwrap();
+    let listener = TcpListener::bind(("0.0.0.0", port)).await.unwrap();
 
     axum::serve(
         listener,

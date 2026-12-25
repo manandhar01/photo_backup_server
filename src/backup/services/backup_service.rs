@@ -1,4 +1,5 @@
 use chrono::Utc;
+use mainstay::secret::Secret;
 use std::{
     path::{Path, PathBuf},
     process::Stdio,
@@ -36,7 +37,7 @@ pub struct BackupConfig {
     /// The `pg_dump` program, by name or path.
     pub pg_dump: String,
     /// The server's own database address; see `PgAddress` for what `pg_dump` gets.
-    pub database_url: String,
+    pub database_url: Secret,
 }
 
 /// Copies the database and the upload folder into `BackupConfig::dir`:
@@ -186,7 +187,7 @@ impl BackupService {
         let path = db_dir.join(&name);
         let part = db_dir.join(format!("{name}.part"));
 
-        let address = PgAddress::parse(&config.database_url)
+        let address = PgAddress::parse(config.database_url.expose())
             .ok_or("Copying the database failed: DATABASE_URL isn't a database address")?;
         let mut command = Command::new(&config.pg_dump);
         address.apply(&mut command);

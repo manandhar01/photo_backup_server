@@ -11,18 +11,14 @@ use axum::{
 };
 use serde_json::{json, Value};
 use sqlx::PgPool;
-use std::{
-    net::SocketAddr,
-    path::Path,
-    sync::{Arc, Once},
-};
+use std::{net::SocketAddr, path::Path, sync::Arc};
 use tempfile::TempDir;
 use tower::ServiceExt;
 
 use crate::app::{build_router, AppState};
 use crate::backup::services::{BackupConfig, PgAddress};
-
-static INIT: Once = Once::new();
+use crate::config::TokenSettings;
+use mainstay::secret::Secret;
 
 struct TestApp {
     router: Router,
@@ -66,10 +62,6 @@ fn build_test_app(
     min_free_bytes: u64,
     backup: Option<&dyn Fn(&Path) -> BackupConfig>,
 ) -> TestApp {
-    INIT.call_once(|| {
-        std::env::set_var("JWT_SECRET", "test-secret");
-    });
-
     let upload_dir = tempfile::tempdir().expect("temp dir");
     let state = Arc::new(AppState {
         db: pool.clone(),
@@ -85,6 +77,13 @@ fn build_test_app(
         admin_emails: vec!["admin@example.com".into()],
         trusted_proxies: Vec::new(),
         allow_registration: true,
+        tokens: TokenSettings {
+            secret: Secret::new("test-secret"),
+            access_seconds: 3600,
+            refresh_seconds: 90 * 24 * 3600,
+        },
+        max_chunk_bytes: 16 * 1024 * 1024,
+        timezone: chrono_tz::UTC,
         attempts: Default::default(),
     });
 
@@ -1039,7 +1038,7 @@ async fn oversized_chunk_is_payload_too_large(pool: PgPool) {
     let app = test_app(pool);
     let (alice, _) = app.user("alice").await;
 
-    let too_big = vec![0u8; crate::config::get_max_chunk_bytes() + 128 * 1024];
+    let too_big = vec![0u8; app.state.max_chunk_bytes + 128 * 1024];
     let res = app.upload_chunk(&alice, "huge.bin", 0, 1, &too_big).await;
     assert_eq!(res.status, StatusCode::PAYLOAD_TOO_LARGE);
 }
@@ -2906,7 +2905,7 @@ fn backup_config(dir: &Path, database_url: String, pg_dump: &str) -> BackupConfi
         keep_dumps: 2,
         keep_removed_days: 30,
         pg_dump: pg_dump.into(),
-        database_url,
+        database_url: Secret::new(database_url),
     }
 }
 
@@ -5467,7 +5466,7 @@ async fn capture_dates_order_by_moment_and_group_by_local_day(pool: PgPool) {
     .unwrap();
     let pending = 3 + video.is_some() as usize;
     assert_eq!(
-        crate::media::services::CaptureDateService::run_pending(&pool)
+        crate::media::services::CaptureDateService::run_pending(&pool, chrono_tz::UTC)
             .await
             .unwrap(),
         pending
@@ -5491,7 +5490,7 @@ async fn capture_dates_order_by_moment_and_group_by_local_day(pool: PgPool) {
         .await
         .unwrap();
     assert_eq!(
-        crate::media::services::CaptureDateService::run_pending(&pool)
+        crate::media::services::CaptureDateService::run_pending(&pool, chrono_tz::UTC)
             .await
             .unwrap(),
         pending - 1
@@ -5577,7 +5576,12 @@ async fn phone_details_fill_in_dates_kinds_and_favourites(pool: PgPool) {
     );
 
     // The date worker picks the changes up.
-    assert_eq!(CaptureDateService::run_pending(&pool).await.unwrap(), 2);
+    assert_eq!(
+        CaptureDateService::run_pending(&pool, chrono_tz::UTC)
+            .await
+            .unwrap(),
+        2
+    );
 
     let detail = |id: i64| {
         let app = &app;
@@ -5785,7 +5789,12 @@ async fn re_reading_dates_never_drops_a_known_one(pool: PgPool) {
         .await
         .unwrap();
 
-    assert_eq!(CaptureDateService::run_pending(&pool).await.unwrap(), 1);
+    assert_eq!(
+        CaptureDateService::run_pending(&pool, chrono_tz::UTC)
+            .await
+            .unwrap(),
+        1
+    );
     let meta = app
         .request(
             Method::GET,

@@ -8,7 +8,6 @@ use std::sync::Arc;
 
 use crate::app::AppState;
 use crate::auth::middlewares::auth_middleware;
-use crate::config::get_max_chunk_bytes;
 use crate::media::handlers::{
     check_hashes, delete_media, delete_media_permanently, dismiss_similar, download_chunk,
     download_zip, empty_trash, favorite_media, get_media_detail, get_media_list,
@@ -22,7 +21,7 @@ pub fn media_routes(app_state: Arc<AppState>) -> Router {
         .route(
             "/media",
             // Chunk size limit plus headroom for the other multipart fields.
-            post(upload_chunk).layer(DefaultBodyLimit::max(get_max_chunk_bytes() + 64 * 1024)),
+            post(upload_chunk).layer(DefaultBodyLimit::max(app_state.max_chunk_bytes + 64 * 1024)),
         )
         .route("/media/list", post(get_media_list))
         .route("/media/timeline", post(get_media_timeline))

@@ -285,27 +285,33 @@ Uploaded files are stored under `UPLOAD_DIR` (default `./uploads`).
 
 ### Configuration
 
+Settings come from the environment or a `.env` file and are checked once, at start. If one is
+missing, out of range or can't be read, the server doesn't start and logs which one, without its
+value. A setting left empty is the same as one left out.
+
 | Variable | Default | Purpose |
 | --- | --- | --- |
 | `PORT` | `3000` | Listen port |
-| `DATABASE_URL` | — | Postgres connection string |
-| `JWT_SECRET` | — | Signing secret for tokens |
+| `DATABASE_URL` | required | Postgres address |
+| `JWT_SECRET` | required | Signs the tokens. At least 32 characters, e.g. from `openssl rand -hex 32`. Changing it signs every device out |
 | `JWT_VALIDITY` | `3600` | Access token lifetime, seconds |
 | `JWT_REFRESH_VALIDITY` | `7776000` | Refresh token lifetime, seconds (90 days). Every refresh issues a new token, so this is how long a device, e.g. a phone backing up in the background, can go without connecting before signing in again |
 | `UPLOAD_DIR` | `./uploads` | Storage root for uploads and thumbnails |
-| `MAX_CHUNK_BYTES` | `16777216` | Max size of one upload chunk |
+| `MAX_CHUNK_BYTES` | `16777216` | Max size of one upload chunk, from 8 MiB (what the phone app sends) to 1 GiB |
 | `UPLOAD_TEMP_TTL_HOURS` | `24` | Uploads still missing chunks, with no new ones for this long, are deleted (checked hourly). Complete uploads are never deleted this way |
 | `TRASH_RETENTION_DAYS` | `30` | Days media stays in the trash before it is deleted for good (checked hourly) |
 | `INTEGRITY_SCAN_INTERVAL_HOURS` | `168` | Hours between integrity scans (checked hourly; the first runs at startup). `0` turns scheduled scans off |
 | `MIN_FREE_SPACE_MB` | `1024` | Uploads that would leave less free disk space than this are refused with `507`. `0` turns the check off |
+| `VIDEO_CONVERSION` | `true` | Give videos browsers can't play (e.g. iPhone HEVC) an H.264 copy for streaming |
+| `DEFAULT_TIMEZONE` | `UTC` | Time zone for photo times recorded without one, e.g. `Asia/Kathmandu` |
 | `BACKUP_DIR` | not set (off) | Folder to back the server up into, ideally on another disk |
 | `BACKUP_INTERVAL_HOURS` | `24` | Hours between backups (checked hourly; the first runs at startup). `0` = only when started by hand |
 | `BACKUP_KEEP_DUMPS` | `14` | Database copies to keep |
 | `BACKUP_KEEP_REMOVED_DAYS` | `30` | Days files deleted from the library stay in the backup's `removed/` folder |
 | `PG_DUMP_PATH` | `pg_dump` | The `pg_dump` program to use |
-| `FRONTEND_ORIGIN` | any origin | Comma-separated CORS allow-list |
+| `FRONTEND_ORIGIN` | any origin | Comma-separated addresses of web apps that may call the server, without a path |
 | `ALLOW_REGISTRATION` | `false` | `true` lets anyone who can reach the server make an account. Otherwise only the first account can be registered; see Registering above |
-| `TRUSTED_PROXIES` | none | Comma-separated IP addresses of reverse proxies whose `X-Forwarded-For` is believed; see Limits above. The server doesn't start if one can't be read |
+| `TRUSTED_PROXIES` | none | Comma-separated IP addresses of reverse proxies whose `X-Forwarded-For` is believed; see Limits above |
 | `ADMIN_EMAILS` | none | Comma-separated emails of admin accounts, which can see every account's phone backups (`/admin/backups`) and start integrity scans and backups by hand. Scheduled scans and backups run regardless |
 
 ## Tests

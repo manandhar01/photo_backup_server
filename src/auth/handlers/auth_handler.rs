@@ -148,7 +148,7 @@ pub async fn login(
     match user {
         Some(user) if right => {
             info!("Login successful: user_id={}", user.id);
-            Ok(Json(RefreshTokenService::sign_in(&user)?))
+            Ok(Json(RefreshTokenService::sign_in(&state.tokens, &user)?))
         }
         user => {
             warn!("Login failed: user_id={:?}", user.map(|u| u.id));
@@ -173,15 +173,21 @@ pub async fn refresh_tokens(
         user_agent: user_agent.map(|TypedHeader(ua)| ua.to_string()),
     };
 
-    let response =
-        match RefreshTokenService::exchange(&state.db, &user, &refresh_token_payload).await {
-            Ok(response) => response,
-            Err(e) => {
-                record_login_activity(&state.db, activity).await;
-                warn!("Token refresh failed: user_id={}, reason={e:?}", user.id);
-                return Err(e);
-            }
-        };
+    let response = match RefreshTokenService::exchange(
+        &state.db,
+        &state.tokens,
+        &user,
+        &refresh_token_payload,
+    )
+    .await
+    {
+        Ok(response) => response,
+        Err(e) => {
+            record_login_activity(&state.db, activity).await;
+            warn!("Token refresh failed: user_id={}, reason={e:?}", user.id);
+            return Err(e);
+        }
+    };
 
     activity.success = true;
     record_login_activity(&state.db, activity).await;
@@ -197,7 +203,7 @@ pub async fn logout(
     Extension(refresh_token_payload): Extension<RefreshTokenPayloadDto>,
     Extension(user): Extension<UserModel>,
 ) -> Result<StatusCode, AppError> {
-    RefreshTokenService::log_out(&state.db, &user, &refresh_token_payload).await?;
+    RefreshTokenService::log_out(&state.db, &state.tokens, &user, &refresh_token_payload).await?;
     info!("Logout: user_id={}", user.id);
 
     Ok(StatusCode::NO_CONTENT)

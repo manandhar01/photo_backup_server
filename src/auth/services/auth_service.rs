@@ -2,7 +2,7 @@ use chrono::{Duration, Utc};
 use jsonwebtoken::{decode, encode, DecodingKey, EncodingKey, Header, Validation};
 
 use crate::auth::dtos::{ClaimsDto, ReplacedTokenDto};
-use crate::config::{get_access_token_expiry, get_jwt_secret, get_refresh_token_expiry};
+use crate::config::TokenSettings;
 use crate::user::models::UserModel;
 
 tokio::task_local! {
@@ -12,11 +12,12 @@ tokio::task_local! {
 pub struct AuthService {}
 
 impl AuthService {
-    pub fn generate_access_token(id: i32) -> Result<String, jsonwebtoken::errors::Error> {
-        let validity = get_access_token_expiry();
-
+    pub fn generate_access_token(
+        settings: &TokenSettings,
+        id: i32,
+    ) -> Result<String, jsonwebtoken::errors::Error> {
         let expiration = Utc::now()
-            .checked_add_signed(Duration::seconds(validity))
+            .checked_add_signed(Duration::seconds(settings.access_seconds))
             .expect("valid timestamp")
             .timestamp() as usize;
 
@@ -29,23 +30,21 @@ impl AuthService {
             replaces: None,
         };
 
-        let secret = get_jwt_secret();
         encode(
             &Header::default(),
             &claims,
-            &EncodingKey::from_secret(secret.as_bytes())?,
+            &EncodingKey::from_secret(settings.secret.expose().as_bytes())?,
         )
     }
 
     pub fn generate_refresh_token(
+        settings: &TokenSettings,
         id: i32,
         sign_in: String,
         replaces: Option<ReplacedTokenDto>,
     ) -> Result<String, jsonwebtoken::errors::Error> {
-        let validity = get_refresh_token_expiry();
-
         let expiration = Utc::now()
-            .checked_add_signed(Duration::seconds(validity))
+            .checked_add_signed(Duration::seconds(settings.refresh_seconds))
             .expect("valid timestamp")
             .timestamp() as usize;
 
@@ -58,19 +57,20 @@ impl AuthService {
             replaces,
         };
 
-        let secret = get_jwt_secret();
         encode(
             &Header::default(),
             &claims,
-            &EncodingKey::from_secret(secret.as_bytes())?,
+            &EncodingKey::from_secret(settings.secret.expose().as_bytes())?,
         )
     }
 
-    pub fn validate_token(token: &str) -> Result<ClaimsDto, jsonwebtoken::errors::Error> {
-        let secret = get_jwt_secret();
+    pub fn validate_token(
+        settings: &TokenSettings,
+        token: &str,
+    ) -> Result<ClaimsDto, jsonwebtoken::errors::Error> {
         decode::<ClaimsDto>(
             token,
-            &DecodingKey::from_secret(secret.as_bytes())?,
+            &DecodingKey::from_secret(settings.secret.expose().as_bytes())?,
             &Validation::default(),
         )
         .map(|data| data.claims)
