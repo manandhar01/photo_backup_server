@@ -1,0 +1,41 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "select distinct on (mm.hash) mm.hash as \"hash!\", m.id\n               from media m\n               join media_metadata mm on mm.media_id = m.id\n               where m.user_id = $1 and m.deleted_at is null and m.trashed_at is null\n                 and mm.deleted_at is null and mm.hash = any($2)\n                 and not exists (\n                     select 1 from integrity_issues i\n                     where i.media_id = m.id and i.kind in ('missing', 'corrupted')\n                       and i.scan_id = (select max(id) from integrity_scans\n                                        where status = 'completed'))\n               order by mm.hash, m.id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "hash!",
+        "type_info": "Varchar",
+        "origin": {
+          "Table": {
+            "table": "media_metadata",
+            "name": "hash"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "id",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "media",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int4",
+        "TextArray"
+      ]
+    },
+    "nullable": [
+      true,
+      false
+    ]
+  },
+  "hash": "c1804f83143089c9e760fb5eeae64e147123192642f668f988c8391756c5782c"
+}

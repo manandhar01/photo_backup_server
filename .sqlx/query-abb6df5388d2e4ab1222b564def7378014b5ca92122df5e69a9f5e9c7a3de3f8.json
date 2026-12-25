@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "insert into media (user_id, filename, filepath, media_type)\n         select user_id, 'twin2.png', filepath, media_type from media where id = $1\n         returning id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "media",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int4"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "abb6df5388d2e4ab1222b564def7378014b5ca92122df5e69a9f5e9c7a3de3f8"
+}

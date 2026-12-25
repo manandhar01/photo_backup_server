@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "select count(*) from media\n               where user_id = $1 and deleted_at is null and trashed_at is not null\n                 and live_photo_id is null",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "count",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int4"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "0b2a379b6eeb4c7c5b256d7294b79b8ca7846c45fea337c75bf03bec18f21c6a"
+}

@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "update albums set cover_media_id = $3, updated_by = $4\n               where id = $1 and user_id = $2\n                 and ($3::int is null or exists (\n                     select 1 from album_media am join media m on m.id = am.media_id\n                     where am.album_id = $1 and am.media_id = $3\n                       and m.deleted_at is null and m.trashed_at is null))",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int4",
+        "Int4",
+        "Int4",
+        "Int4"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "b33c7cb66f73915fe05080836ea07e87256235bc43cd465508f94e7bbd86185c"
+}

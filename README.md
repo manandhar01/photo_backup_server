@@ -207,8 +207,9 @@ write, and the data is still restored. Any other error is real.
 
 ## Running locally
 
-Requirements: Rust, PostgreSQL, `ffmpeg` (7.1 or newer for iPhone HEIC photos, built with
-`libx264` for browser-friendly video copies), and `sqlx-cli`.
+Requirements: Rust (`rustup` installs the version in `rust-toolchain.toml`), PostgreSQL, `ffmpeg`
+(7.1 or newer for iPhone HEIC photos, built with `libx264` for browser-friendly video copies), and
+`sqlx-cli`. Building needs no database: the queries are checked against the committed `.sqlx`.
 
 ```bash
 cp env.example .env           # fill in the database, JWT, and port settings
@@ -225,7 +226,7 @@ Uploaded files are stored under `UPLOAD_DIR` (default `./uploads`).
 | Variable | Default | Purpose |
 | --- | --- | --- |
 | `PORT` | `3000` | Listen port |
-| `DATABASE_URL` | — | Postgres connection string (also needed at compile time for SQLx macros) |
+| `DATABASE_URL` | — | Postgres connection string |
 | `JWT_SECRET` | — | Signing secret for tokens |
 | `JWT_VALIDITY` | `3600` | Access token lifetime, seconds |
 | `JWT_REFRESH_VALIDITY` | `7776000` | Refresh token lifetime, seconds (90 days). Every refresh issues a new token, so this is how long a device, e.g. a phone backing up in the background, can go without connecting before signing in again |
@@ -246,12 +247,17 @@ Uploaded files are stored under `UPLOAD_DIR` (default `./uploads`).
 ## Tests
 
 ```bash
-cargo test
+scripts/check.sh
 ```
 
-CI (`.github/workflows/ci.yml`) runs `cargo fmt --check`, `cargo clippy -- -D warnings` and
-`cargo test` against Postgres 16 on every pull request and push to `master`.
+This runs everything CI does on each pull request: the format, `clippy`, the migrations, whether
+`.sqlx` matches the queries, and the tests. It needs a PostgreSQL server where the user can create
+databases (the one in the `DATABASE_URL` environment variable, or `localhost:5432`), `pg_dump` at
+least as new as that server, `ffmpeg` with `libx264` and `libx265`, and the `sqlx-cli` version that
+`Cargo.lock` has for `sqlx`. It works in databases of its own and never in the one `DATABASE_URL`
+names.
 
-The API tests use `#[sqlx::test]`, which creates a fresh database per test, so `DATABASE_URL`
-must point at a Postgres server where the user can create databases. The video test runs only
-when `ffmpeg` is on `PATH` and is skipped otherwise.
+After changing a query or adding a migration, run `scripts/prepare-sqlx.sh` and commit `.sqlx`.
+
+`cargo test` alone runs only the tests. They use `#[sqlx::test]`, which creates a fresh database per
+test on the server in `DATABASE_URL`, and skip what they have no tool for.

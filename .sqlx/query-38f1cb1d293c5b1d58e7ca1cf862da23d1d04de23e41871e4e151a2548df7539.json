@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "delete from integrity_issues where media_id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int4"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "38f1cb1d293c5b1d58e7ca1cf862da23d1d04de23e41871e4e151a2548df7539"
+}

@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "update integrity_scans\n               set status = 'completed', finished_at = now(), checked = total\n               where id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int4"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "ad0844e839281d71b59d92cb6e68e1a806adf3b108964784a6f538b0aa61225e"
+}

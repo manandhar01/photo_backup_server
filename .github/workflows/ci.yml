@@ -13,11 +13,10 @@ jobs:
 
     services:
       postgres:
-        image: postgres:16
+        image: postgres:18
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: postgres
-          POSTGRES_DB: photo_backup
         ports:
           - 5432:5432
         options: >-
@@ -27,9 +26,8 @@ jobs:
           --health-retries 10
 
     env:
-      # Used by the SQLx query macros at compile time and by #[sqlx::test],
-      # which creates a fresh database per test on this server.
-      DATABASE_URL: postgres://postgres:postgres@localhost:5432/photo_backup
+      # scripts/check.sh and #[sqlx::test] make their own databases on this server.
+      DATABASE_URL: postgres://postgres:postgres@localhost:5432/postgres
       CARGO_TERM_COLOR: always
 
     steps:
@@ -46,28 +44,25 @@ jobs:
           echo /opt/ffmpeg/bin >> "$GITHUB_PATH"
           /opt/ffmpeg/bin/ffmpeg -version | head -1
 
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: rustfmt, clippy
+      # The backup tests need a pg_dump at least as new as the server.
+      - name: Install PostgreSQL 18 tools
+        run: |
+          sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
+          sudo apt-get install -y postgresql-client-18
+          echo /usr/lib/postgresql/18/bin >> "$GITHUB_PATH"
+
+      # The version in rust-toolchain.toml.
+      - name: Install Rust
+        run: rustup toolchain install
 
       - uses: Swatinem/rust-cache@v2
 
-      - name: Apply migrations for compile-time query checks
+      # Does nothing when the cache already has this version.
+      - name: Install sqlx-cli
         run: |
-          for f in $(ls migrations/*.up.sql | sort); do
-            psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -q -f "$f"
-          done
+          version=$(awk '/^name = "sqlx"$/ { getline; gsub(/"/, "", $3); print $3 }' Cargo.lock)
+          cargo install sqlx-cli --locked --version "$version" \
+            --no-default-features --features postgres,native-tls
 
-      - name: PostgreSQL tools (used by the backup tests)
-        run: |
-          pg_dump --version
-          psql "$DATABASE_URL" -Atc "show server_version"
-
-      - name: Format
-        run: cargo fmt --check
-
-      - name: Clippy
-        run: cargo clippy --all-targets -- -D warnings
-
-      - name: Test
-        run: cargo test
+      - name: Check
+        run: scripts/check.sh

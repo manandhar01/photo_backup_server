@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "update media set trashed_at = null, updated_at = now(), updated_by = $3\n               where id = $1 and user_id = $2 and deleted_at is null and trashed_at is not null",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int4",
+        "Int4",
+        "Int4"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "715afc62bbd64c28c2def3b71352f671be5f9d662e0d584e1d051b310c2c4210"
+}

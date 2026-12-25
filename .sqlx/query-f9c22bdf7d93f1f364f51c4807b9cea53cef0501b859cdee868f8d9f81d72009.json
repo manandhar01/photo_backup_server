@@ -1,0 +1,86 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "select distinct on (m.id) m.id, m.user_id, m.filepath, m.filename,\n                      mm.size as \"size?\", mm.hash as \"hash?\"\n               from media m\n               left join media_metadata mm on mm.media_id = m.id and mm.deleted_at is null\n               where m.deleted_at is null\n               order by m.id, mm.id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "media",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "user_id",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "media",
+            "name": "user_id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "filepath",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "media",
+            "name": "filepath"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "filename",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "media",
+            "name": "filename"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "size?",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "media_metadata",
+            "name": "size"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "hash?",
+        "type_info": "Varchar",
+        "origin": {
+          "Table": {
+            "table": "media_metadata",
+            "name": "hash"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      true,
+      true
+    ]
+  },
+  "hash": "f9c22bdf7d93f1f364f51c4807b9cea53cef0501b859cdee868f8d9f81d72009"
+}

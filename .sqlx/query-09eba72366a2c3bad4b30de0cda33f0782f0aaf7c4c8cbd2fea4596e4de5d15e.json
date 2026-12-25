@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "update integrity_scans set total = $2 where id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int4",
+        "Int4"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "09eba72366a2c3bad4b30de0cda33f0782f0aaf7c4c8cbd2fea4596e4de5d15e"
+}

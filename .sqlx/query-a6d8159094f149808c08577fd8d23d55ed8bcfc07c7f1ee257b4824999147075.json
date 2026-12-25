@@ -1,0 +1,27 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "with target as (\n                       select b.id, a.id as media_id, b.phone_details_at is null as first\n                       from media a\n                       join media_metadata b on a.id = b.media_id and b.deleted_at is null\n                       where a.id = $1 and a.user_id = $2 and a.deleted_at is null\n                   ), favorite as (\n                       -- Only the first time: afterwards the server's choice stands.\n                       update media set favorited_at = now()\n                       where id = (select media_id from target where first)\n                         and $5 and favorited_at is null\n                   )\n                   update media_metadata b\n                   set phone_taken_at = coalesce($3, b.phone_taken_at),\n                       subtypes = array(select distinct s from unnest(b.subtypes || $4::text[]) s order by s),\n                       phone_details_at = coalesce(b.phone_details_at, now()),\n                       -- A new phone date can only beat dates other than the\n                       -- photo's own date with its time zone.\n                       dates_checked_at = case\n                           when $3::timestamptz is not null\n                                and $3 is distinct from b.phone_taken_at\n                                and b.taken_at_source is distinct from 'exif'\n                           then null else b.dates_checked_at end,\n                       updated_at = now()\n                   from target\n                   where b.id = target.id\n                   returning b.dates_checked_at is null as \"requeued!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "requeued!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int4",
+        "Int4",
+        "Timestamptz",
+        "TextArray",
+        "Bool"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "a6d8159094f149808c08577fd8d23d55ed8bcfc07c7f1ee257b4824999147075"
+}

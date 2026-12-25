@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "insert into similar_dismissals (user_id, media_a, media_b)\n               select $1, * from unnest($2::int[], $3::int[])\n               on conflict do nothing",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int4",
+        "Int4Array",
+        "Int4Array"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "30c405955504972cdaa6e10f254bc82040c009a745b4a807f5887b5f08ed8f1c"
+}

@@ -1,0 +1,64 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "select u.id, u.username, u.email,\n                      count(m.id) as \"library_count!\",\n                      max(m.created_at) as last_upload_at\n               from users u\n               left join media m on m.user_id = u.id\n                    and m.deleted_at is null and m.trashed_at is null\n               -- Built-in system accounts have no password: not people.\n               where u.deleted_at is null and u.password is not null\n               group by u.id\n               order by lower(u.username)",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "users",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "username",
+        "type_info": "Varchar",
+        "origin": {
+          "Table": {
+            "table": "users",
+            "name": "username"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "email",
+        "type_info": "Varchar",
+        "origin": {
+          "Table": {
+            "table": "users",
+            "name": "email"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "library_count!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 4,
+        "name": "last_upload_at",
+        "type_info": "Timestamptz",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      null,
+      null
+    ]
+  },
+  "hash": "472840a4b26aba80324399abe96bb529071934b9a98ce4c66175ade0d239be77"
+}

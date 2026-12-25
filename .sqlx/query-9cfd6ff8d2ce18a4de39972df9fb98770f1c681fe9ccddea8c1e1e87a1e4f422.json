@@ -1,0 +1,40 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "select media_a, media_b from similar_dismissals where user_id = $1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "media_a",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "similar_dismissals",
+            "name": "media_a"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "media_b",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "similar_dismissals",
+            "name": "media_b"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int4"
+      ]
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "9cfd6ff8d2ce18a4de39972df9fb98770f1c681fe9ccddea8c1e1e87a1e4f422"
+}

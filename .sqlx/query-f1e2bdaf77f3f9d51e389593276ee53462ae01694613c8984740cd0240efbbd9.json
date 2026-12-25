@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "update media_metadata\n                   set latitude = $2, longitude = $3, location_checked_at = now()\n                   where id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int4",
+        "Float8",
+        "Float8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "f1e2bdaf77f3f9d51e389593276ee53462ae01694613c8984740cd0240efbbd9"
+}

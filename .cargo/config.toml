@@ -3,3 +3,8 @@
 "migration:g" = "sqlx migrate add -r"
 "migration:r" = "sqlx migrate run"
 "migration:rev" = "sqlx migrate revert"
+
+# Queries are checked against the committed .sqlx, so a build needs no database.
+# scripts/prepare-sqlx.sh rewrites it.
+[env]
+SQLX_OFFLINE = "true"

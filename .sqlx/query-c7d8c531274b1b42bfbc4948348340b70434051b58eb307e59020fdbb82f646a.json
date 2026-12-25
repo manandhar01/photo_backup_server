@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "update backup_runs\n                       set status = 'completed', finished_at = now(),\n                           files_copied = $2, bytes_copied = $3, files_removed = $4\n                       where id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int4",
+        "Int4",
+        "Int8",
+        "Int4"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "c7d8c531274b1b42bfbc4948348340b70434051b58eb307e59020fdbb82f646a"
+}

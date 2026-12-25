@@ -1,0 +1,47 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "select id as \"id!\", year as \"year!\", year_total as \"year_total!\" from (\n                   select a.id,\n                          extract(year from b.taken_at_local)::int as year,\n                          row_number() over w as rn,\n                          count(*) over (partition by extract(year from b.taken_at_local)) as year_total\n                   from media a\n                   join media_metadata b on a.id = b.media_id and b.deleted_at is null\n                   where a.deleted_at is null and a.trashed_at is null and a.user_id = $1\n                 and a.live_photo_id is null\n                     and b.taken_at_local is not null\n                     and extract(year from b.taken_at_local)::int < $2::int\n                     and ((extract(month from b.taken_at_local)::int = $3::int\n                           and extract(day from b.taken_at_local)::int = $4::int)\n                          or ($5 and extract(month from b.taken_at_local) = 2\n                                 and extract(day from b.taken_at_local) = 29))\n                   window w as (partition by extract(year from b.taken_at_local)\n                                order by b.taken_at_local, a.id)\n               ) t\n               where rn <= $6\n               order by year desc, rn",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id!",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "media",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "year!",
+        "type_info": "Int4",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 2,
+        "name": "year_total!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int4",
+        "Int4",
+        "Int4",
+        "Int4",
+        "Bool",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      null,
+      null
+    ]
+  },
+  "hash": "46a6c985cfcdb3cedee96000892214e4facb1438391c575d016751b88ba22e55"
+}

@@ -1,0 +1,68 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "select a.id, b.latitude as \"lat!\", b.longitude as \"lng!\", a.rotation\n               from media a\n               join media_metadata b on a.id = b.media_id and b.deleted_at is null\n               where a.deleted_at is null and a.trashed_at is null and a.user_id = $1\n                 and a.live_photo_id is null\n                 and b.latitude is not null and b.longitude is not null\n                 and (not $2 or a.favorited_at is not null)\n                 and ($3::int is null or a.media_type = $3)\n                 and not exists (\n                     select 1 from unnest($4::text[]) p\n                     where concat_ws(' ', coalesce(b.original_filename, a.filename), b.camera_make, b.camera_model)\n                           not ilike p)\n                 and ($5::bool is null\n                      or (coalesce(b.subtypes, '{}') && array['screenshot', 'screen_recording']) = $5)\n               order by coalesce(b.taken_at, a.created_at) desc nulls last, a.id desc",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "media",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "lat!",
+        "type_info": "Float8",
+        "origin": {
+          "Table": {
+            "table": "media_metadata",
+            "name": "latitude"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "lng!",
+        "type_info": "Float8",
+        "origin": {
+          "Table": {
+            "table": "media_metadata",
+            "name": "longitude"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "rotation",
+        "type_info": "Int2",
+        "origin": {
+          "Table": {
+            "table": "media",
+            "name": "rotation"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int4",
+        "Bool",
+        "Int4",
+        "TextArray",
+        "Bool"
+      ]
+    },
+    "nullable": [
+      false,
+      true,
+      true,
+      false
+    ]
+  },
+  "hash": "a8d7f1fb43799568b9460500d92315bc80ea8f415c97b031b3abb375e523f331"
+}

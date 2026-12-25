@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "update media v set live_photo_id = p.id, trashed_at = p.trashed_at, updated_at = now()\n               from media p\n               where v.id = $2 and p.id = $1 and v.live_photo_id is null",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int4",
+        "Int4"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "25f8b0c772f89970d1b6a217a9081326a40e82d654c13d23eec6a9d1179458d1"
+}

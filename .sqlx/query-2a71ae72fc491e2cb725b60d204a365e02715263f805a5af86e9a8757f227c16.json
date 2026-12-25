@@ -1,0 +1,69 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "select a.id, b.dhash as \"dhash!\",\n                      coalesce(b.width, 0)::bigint * coalesce(b.height, 0)::bigint as \"pixels!\",\n                      coalesce(b.size, 0) as \"size!\",\n                      a.favorited_at is not null as \"favorite!\",\n                      coalesce(b.taken_at, a.created_at) as taken\n               from media a\n               join media_metadata b on a.id = b.media_id and b.deleted_at is null\n               where a.user_id = $1 and a.deleted_at is null and a.trashed_at is null\n                 and a.media_type = $2 and b.dhash is not null",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "media",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "dhash!",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "media_metadata",
+            "name": "dhash"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "pixels!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 3,
+        "name": "size!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 4,
+        "name": "favorite!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 5,
+        "name": "taken",
+        "type_info": "Timestamptz",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int4",
+        "Int4"
+      ]
+    },
+    "nullable": [
+      false,
+      true,
+      null,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "2a71ae72fc491e2cb725b60d204a365e02715263f805a5af86e9a8757f227c16"
+}

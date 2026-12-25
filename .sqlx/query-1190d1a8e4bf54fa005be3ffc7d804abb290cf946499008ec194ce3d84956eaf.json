@@ -1,0 +1,36 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "select i.kind, count(*) as \"count!\"\n               from integrity_issues i\n               left join media m on m.id = i.media_id\n               where i.scan_id = $1 and i.user_id = $2\n                 and (i.media_id is null or m.deleted_at is null)\n               group by i.kind",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "kind",
+        "type_info": "Varchar",
+        "origin": {
+          "Table": {
+            "table": "integrity_issues",
+            "name": "kind"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "count!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int4",
+        "Int4"
+      ]
+    },
+    "nullable": [
+      false,
+      null
+    ]
+  },
+  "hash": "1190d1a8e4bf54fa005be3ffc7d804abb290cf946499008ec194ce3d84956eaf"
+}

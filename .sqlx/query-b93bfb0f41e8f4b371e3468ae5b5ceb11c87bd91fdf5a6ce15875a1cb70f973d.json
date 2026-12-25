@@ -1,0 +1,21 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "update media_metadata\n                   set taken_at = case when $8 then taken_at else $2 end,\n                       taken_at_local = case when $8 then taken_at_local else $3 end,\n                       taken_at_source = case when $8 then taken_at_source else $4 end,\n                       iso = coalesce($5, iso), exposure_time = coalesce($6, exposure_time),\n                       lens_model = coalesce($7, lens_model),\n                       dates_checked_at = now(), updated_at = now()\n                   where id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int4",
+        "Timestamptz",
+        "Timestamp",
+        "Text",
+        "Int4",
+        "Text",
+        "Text",
+        "Bool"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "b93bfb0f41e8f4b371e3468ae5b5ceb11c87bd91fdf5a6ce15875a1cb70f973d"
+}

@@ -1,0 +1,31 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "update media\n               set rotation = ((rotation + $3) % 360 + 360) % 360\n               where id = $1 and user_id = $2 and deleted_at is null and media_type = $4\n               returning rotation",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "rotation",
+        "type_info": "Int2",
+        "origin": {
+          "Table": {
+            "table": "media",
+            "name": "rotation"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int4",
+        "Int4",
+        "Int2",
+        "Int4"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "5d48c33508465e82da4167d2be82da4bb020826d0c16dbce6e5c220d94cf6d30"
+}

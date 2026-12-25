@@ -1,0 +1,30 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "update media set trashed_at = now(), updated_at = now(), updated_by = $3\n               where id = $1 and user_id = $2 and deleted_at is null and trashed_at is null\n               returning trashed_at",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "trashed_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "media",
+            "name": "trashed_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int4",
+        "Int4",
+        "Int4"
+      ]
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "313441316ac2c9402ad28edc1e5e911d5da214c0a4ddc6764128f072088c3e97"
+}

@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "update media_metadata set thumb_width = $2, thumb_height = $3\n                       where media_id = $1 and deleted_at is null",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int4",
+        "Int4",
+        "Int4"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "6cee211816c315da4cda9c8d1a2fca3fc16703f380d5b46fdc45968dcc16784c"
+}
