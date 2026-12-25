@@ -15,7 +15,7 @@ use crate::media::services::{
     CaptureDateService, CleanupService, FinishService, LocationService, PlaybackService,
     SimilarService, ThumbnailService, TrashService,
 };
-use crate::storage::services::IntegrityService;
+use crate::storage::services::{Folder, FolderService, IntegrityService};
 
 const HOUR: Duration = Duration::from_secs(60 * 60);
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
@@ -32,6 +32,13 @@ pub async fn start(state: &Arc<AppState>) -> Workers {
         Ok(0) => {}
         Ok(n) => tracing::warn!("Marked {n} interrupted backup(s) as failed"),
         Err(e) => tracing::error!("Could not reset interrupted backups: {e}"),
+    }
+
+    // Sets the folders up, or says so in the log if a disk is missing. The server runs without it:
+    // devices stay signed in, and uploads wait.
+    let _ = state.check_uploads().await;
+    if let Some(config) = &state.backup {
+        let _ = FolderService::check(&state.db, Folder::Backups, &config.dir).await;
     }
 
     let mut all = Workers::new();
@@ -132,7 +139,7 @@ async fn upgrade_thumbnails(state: Arc<AppState>) -> Result<(), AppError> {
 }
 
 async fn read_locations(state: Arc<AppState>) -> Result<(), AppError> {
-    let n = LocationService::backfill(&state.db).await?;
+    let n = LocationService::backfill(&state.db, &state.upload_dir).await?;
     if n > 0 {
         tracing::info!("Read locations for {n} older item(s)");
     }
@@ -156,6 +163,7 @@ async fn delete_expired_tokens(state: Arc<AppState>) -> Result<(), AppError> {
 }
 
 async fn sweep_uploads(state: Arc<AppState>) -> Result<(), AppError> {
+    state.check_uploads().await?;
     let n =
         CleanupService::remove_stale_upload_temp(&state.upload_dir, state.upload_temp_ttl).await?;
     if n > 0 {

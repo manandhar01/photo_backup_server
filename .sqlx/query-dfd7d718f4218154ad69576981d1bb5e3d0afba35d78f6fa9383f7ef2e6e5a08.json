@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "select marker from storage_folders where name = $1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "marker",
+        "type_info": "Varchar",
+        "origin": {
+          "Table": {
+            "table": "storage_folders",
+            "name": "marker"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "dfd7d718f4218154ad69576981d1bb5e3d0afba35d78f6fa9383f7ef2e6e5a08"
+}

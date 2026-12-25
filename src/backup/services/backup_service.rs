@@ -1,6 +1,5 @@
 use chrono::Utc;
 use mainstay::secret::Secret;
-use mainstay::serve::Stop;
 use std::{
     path::{Path, PathBuf},
     time::Duration,
@@ -10,10 +9,11 @@ use tokio::{fs, process::Command};
 use crate::app::AppState;
 use crate::backup::services::{
     PgAddress,
-    file_sync::{self, REMOVED_DIR, SyncStats},
+    file_sync::{self, REMOVED_DIR, SyncError, SyncStats},
 };
 use crate::errors::app_error::AppError;
 use crate::storage::dtos::BackupRunDto;
+use crate::storage::services::{Folder, FolderService};
 use crate::utility::program;
 
 const DUMP_PREFIX: &str = "photo_backup-";
@@ -87,7 +87,7 @@ impl BackupService {
         let result = tokio::select! {
             biased;
             () = state.stop.stopped() => None,
-            result = Self::back_up(&state.upload_dir, config, &state.stop) => Some(result),
+            result = Self::back_up(state, config) => Some(result),
         };
         let result = match result {
             Some(Err(_)) if program::is_stopping(&state.stop).await => None,
@@ -145,11 +145,16 @@ impl BackupService {
     }
 
     /// The backup itself. Errors are messages fit to show users (no paths).
-    async fn back_up(
-        upload_dir: &Path,
-        config: &BackupConfig,
-        stop: &Stop,
-    ) -> Result<SyncStats, String> {
+    async fn back_up(state: &AppState, config: &BackupConfig) -> Result<SyncStats, String> {
+        let reason = |e| match e {
+            AppError::ServiceUnavailable(reason) => reason,
+            _ => "The backup stopped unexpectedly".to_string(),
+        };
+        let uploads = state.check_uploads().await.map_err(reason)?;
+        let backups = FolderService::check(&state.db, Folder::Backups, &config.dir)
+            .await
+            .map_err(reason)?;
+
         let db_dir = config.dir.join("db");
         fs::create_dir_all(&db_dir)
             .await
@@ -159,18 +164,35 @@ impl BackupService {
         // The database first: files uploaded during the copy are then extra
         // (harmless), never missing from a restore.
         Self::dump_database(config, &db_dir).await?;
+        backups.check().await.map_err(reason)?;
         Self::prune_dumps(&db_dir, config.keep_dumps).await;
 
         let files = config.dir.join("files");
         let removed = config.dir.join(REMOVED_DIR);
         let keep_days = config.keep_removed_days;
-        let upload_dir = upload_dir.to_path_buf();
-        let stop = stop.clone();
+        let upload_dir = state.upload_dir.clone();
+        let stop = state.stop.clone();
 
         let stats = tokio::task::spawn_blocking(move || {
             let today = file_sync::today();
-            let stats = file_sync::sync(&upload_dir, &files, &removed, today, &stop)
+            // Before each file: either disk can go away in the middle.
+            let go_on = || {
+                if stop.is_stopped() {
+                    return Err(SyncError::Stopped);
+                }
+                uploads
+                    .check_blocking()
+                    .and_then(|()| backups.check_blocking())
+                    .map_err(SyncError::Refused)
+            };
+            let stats = file_sync::sync(&upload_dir, &files, &removed, today, &go_on)
                 .map_err(|e| e.to_string())?;
+            // Also after the last one: a file on a missing disk only looks deleted.
+            go_on().map_err(|e| e.to_string())?;
+            // Copied back with the files in a restore, it lets the server take them for its own.
+            std::fs::create_dir_all(&files)
+                .and_then(|()| uploads.copy_to(&files))
+                .map_err(|e| format!("Couldn't copy files: {e}"))?;
             if let Err(e) = file_sync::purge_removed(&removed, keep_days, today) {
                 tracing::warn!("Could not purge old removed files from the backup: {e}");
             }

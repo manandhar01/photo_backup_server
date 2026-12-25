@@ -40,8 +40,19 @@ To restore onto a new or repaired server:
 
      rsync -a files/ /path/to/UPLOAD_DIR/
 
+   This includes a hidden file, .photo-backup-uploads. By it the server
+   knows that the right disk is mounted, and without it uploads are
+   refused. Don't copy with files/*, which leaves it out.
+
 4. Start the server, sign in, and run "Check now" on the Storage page.
    It confirms every photo and video is back and matches its checksum.
+
+   If the server's log says that the uploads or backups folder isn't the
+   one it uses (after restoring an older dump, or with a new BACKUP_DIR),
+   check that the right disk is mounted there. Then run the server's
+   program once, with its usual settings:
+
+     photo_backup_server accept-folder uploads      (or: backups)
 
 To bring back a photo or video deleted for good by mistake, take it from
 removed/<date>/ and upload it again through the app.

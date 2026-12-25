@@ -159,6 +159,9 @@ These routes, and every route that needs an access token, answer `401` only for 
 or a deleted account. When the server can't reach its database they answer `503`: clients should keep
 their tokens and try again later.
 
+`POST /media` also answers `503` while the server's photo disk isn't connected (see [Disks](#disks)):
+keep the photo and send it again later.
+
 All `/media`, `/albums`, `/devices`, `/admin`, `/storage` and `/user` routes need an access token.
 Media routes only return the caller's own media; anything else is `404`. `/media/list` takes `limit`
 (1–100, default 20), `offset` and `sort`:
@@ -268,6 +271,8 @@ the backup refuses to run and changes nothing. That's what an unmounted disk loo
 the backup should not follow it. The Storage page and `/storage/status` show the last backup,
 and flag it as overdue when none has succeeded for twice the interval.
 
+If the disk behind either folder isn't mounted, the backup fails and says so; see [Disks](#disks).
+
 **Restoring** (also written to `RESTORE.txt` in every backup):
 
 ```bash
@@ -275,6 +280,11 @@ createdb -h HOST -p PORT -U USER photo_backup    # an empty database
 pg_restore --no-owner -h HOST -p PORT -U USER -d photo_backup BACKUP_DIR/db/photo_backup-<time>.dump
 rsync -a BACKUP_DIR/files/ UPLOAD_DIR/           # the same UPLOAD_DIR as before
 ```
+
+`rsync` also copies the hidden marker file that the server knows the folder by (see [Disks](#disks));
+`cp files/*` would leave it out. If the log still says that a folder isn't the one this server uses,
+for example after restoring an older copy of the database or with a new `BACKUP_DIR`, check that the
+right disks are mounted and use `accept-folder`.
 
 `HOST`, `PORT`, `USER` and the database name are those in `DATABASE_URL`. Both PostgreSQL commands
 ask for the password if one is needed. Don't pass them `DATABASE_URL` itself: they refuse some
@@ -286,6 +296,40 @@ and matches its checksum. When restoring onto an older PostgreSQL than the one b
 `pg_restore` may report `unrecognized configuration parameter` errors (for example
 `transaction_timeout`) and exit with an error. Those are optional settings that newer `pg_dump`s
 write, and the data is still restored. Any other error is real.
+
+### Disks
+
+A disk that isn't mounted usually leaves its empty mount folder behind, on the system disk. So that
+nothing is written there by mistake, the server keeps a small hidden file in each folder
+(`.photo-backup-uploads` in `UPLOAD_DIR`, `.photo-backup-backups` in `BACKUP_DIR`) and records in the
+database what is in it. Don't delete them, and copy them along when you move a folder.
+
+It makes them by itself, on a new server and on one that didn't have them yet. It doesn't if the
+library has photos and none of their files are in `UPLOAD_DIR`, or if there have been backups and
+none are in `BACKUP_DIR`.
+
+While the file is missing, or belongs to another disk:
+
+- uploads are refused with `503`, and clients keep their photos to send them later
+- backups and integrity scans fail and say why
+- nothing is removed: deleted photos leave the disk once it is back
+- everyone stays signed in, and the log says which folder it is
+
+Once the disk is back, everything goes on without a restart.
+
+**If a disk is replaced,** copy the files over first, from the old disk or from the backup:
+`rsync -a BACKUP_DIR/files/ UPLOAD_DIR/`. The marker comes with them, and there is nothing else to do.
+
+**To use a new, empty disk,** or another `BACKUP_DIR`, mount it, make sure that it really is mounted
+(`df -h` on the folder), and run the server's program once with the same settings:
+
+```bash
+photo_backup_server accept-folder uploads    # or: backups
+```
+
+A running server takes it from there. Photos that were only on the old disk stay listed but can't be
+opened. The phone app doesn't send them again by itself, because it has them marked as backed up. So
+restore from the backup if there is one.
 
 ## Running locally
 

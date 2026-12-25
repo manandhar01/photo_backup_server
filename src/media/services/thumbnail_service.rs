@@ -11,6 +11,7 @@ use crate::media::{
     models::{MediaMetadataModel, MediaModel},
     services::{FileService, MediaMetadataService, PhotoService, VideoService},
 };
+use crate::storage::services::{Folder, FolderService};
 use crate::user::models::UserModel;
 
 /// Longest edge of a thumbnail.
@@ -150,6 +151,10 @@ impl ThumbnailService {
         .fetch_all(pool)
         .await?;
 
+        if pending.is_empty() {
+            return Ok(0);
+        }
+        FolderService::check(pool, Folder::Uploads, upload_dir).await?;
         let mut filled = 0;
         for row in pending {
             let Some(user) = users.iter().find(|u| u.id == row.user_id) else {
@@ -200,6 +205,10 @@ impl ThumbnailService {
         .fetch_all(pool)
         .await?;
 
+        if media.is_empty() {
+            return Ok(0);
+        }
+        let disk = FolderService::check(pool, Folder::Uploads, upload_dir).await?;
         let mut converted = 0;
         for item in &media {
             let Some(user) = users.iter().find(|u| u.id == item.user_id) else {
@@ -220,6 +229,7 @@ impl ThumbnailService {
             let metadata = MediaMetadataService::get_metadata_for_media(pool, item.id)
                 .await
                 .ok();
+            disk.check().await?;
             match Self::generate(item, &metadata, path.clone()).await {
                 Ok(_) => {
                     Self::remember_size(pool, item.id, &path).await;

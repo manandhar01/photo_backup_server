@@ -10,6 +10,7 @@ use crate::app::AppState;
 use crate::errors::app_error::AppError;
 use crate::media::services::FileService;
 use crate::storage::dtos::{IntegrityIssueDto, IssuesDto, ScanDto};
+use crate::storage::services::{Folder, FolderService};
 
 /// Files newer than this are never reported as orphans: an upload writes its
 /// file shortly before the media row that points to it.
@@ -119,12 +120,16 @@ impl IntegrityService {
             }
             Err(e) => {
                 tracing::error!("Integrity scan {scan_id} failed: {e:?}");
+                let reason = match e {
+                    AppError::ServiceUnavailable(reason) => reason,
+                    _ => "The scan stopped because of a server error".into(),
+                };
                 let recorded = sqlx::query!(
                     r#"update integrity_scans
                        set status = 'failed', finished_at = now(), error = $2
                        where id = $1"#,
                     scan_id,
-                    "The scan stopped because of a server error"
+                    reason
                 )
                 .execute(pool)
                 .await;
@@ -196,6 +201,7 @@ impl IntegrityService {
         .execute(pool)
         .await?;
 
+        let disk = FolderService::check(pool, Folder::Uploads, upload_dir).await?;
         let mut issues = 0;
 
         for (i, item) in media.iter().enumerate() {
@@ -203,6 +209,8 @@ impl IntegrityService {
                 Self::check_file(PathBuf::from(&item.filepath), item.size, item.hash.clone()).await;
 
             if let Some(problem) = problem {
+                // Without the disk every file would be missing.
+                disk.check().await?;
                 Self::record_issue(
                     pool,
                     scan_id,
@@ -227,6 +235,7 @@ impl IntegrityService {
         }
 
         issues += Self::find_orphans(pool, upload_dir, scan_id, &media).await?;
+        disk.check().await?;
 
         // Swap in this scan's issues in one step, so readers never see a mix.
         let mut tx = pool.begin().await?;

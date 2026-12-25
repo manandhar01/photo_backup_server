@@ -51,6 +51,7 @@ impl UploadService {
         let upload = Self::parse_multipart(multipart).await?;
         let (number, total) = (upload.chunk_number, upload.total_chunks);
 
+        state.check_uploads().await?;
         DiskService::ensure_space(
             &state.upload_dir,
             upload.chunk_data.len() as u64,
