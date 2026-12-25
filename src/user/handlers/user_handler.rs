@@ -1,12 +1,10 @@
-use axum::{
-    extract::{Path, State},
-    Extension, Json,
-};
+use axum::{extract::State, Extension};
 use std::sync::Arc;
 use uuid::Uuid;
 
 use crate::app::AppState;
 use crate::errors::app_error::AppError;
+use crate::errors::extract::{Json, Path};
 use crate::user::{dtos::UserResponseDto, models::UserModel, services::UserService};
 
 /// Users may only see or delete their own account. Anything else is 404, so the

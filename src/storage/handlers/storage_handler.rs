@@ -1,9 +1,10 @@
-use axum::{extract::State, http::StatusCode, Extension, Json};
+use axum::{extract::State, http::StatusCode, Extension};
 use std::sync::Arc;
 
 use crate::app::AppState;
 use crate::backup::services::BackupService;
 use crate::errors::app_error::AppError;
+use crate::errors::extract::Json;
 use crate::storage::{
     dtos::{
         BackupStatusDto, DiskStatusDto, IssuesDto, LibraryUsageDto, ScanStatusDto,

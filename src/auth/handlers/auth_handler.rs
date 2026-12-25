@@ -1,7 +1,7 @@
 use axum::{
     extract::{ConnectInfo, State},
     http::{HeaderMap, StatusCode},
-    Extension, Json,
+    Extension,
 };
 use axum_extra::{headers::UserAgent, TypedHeader};
 use core::net::SocketAddr;
@@ -18,6 +18,7 @@ use crate::auth::{
     services::{LoginActivityService, PasswordService, RefreshTokenService},
 };
 use crate::errors::app_error::AppError;
+use crate::errors::extract::Json;
 use crate::user::{dtos::UserResponseDto, models::UserModel, services::UserService};
 
 const MIN_PASSWORD_LENGTH: usize = 8;

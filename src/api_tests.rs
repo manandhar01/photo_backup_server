@@ -6513,3 +6513,108 @@ async fn only_one_of_many_first_registrations_wins(pool: PgPool) {
     }
     assert_eq!(made, 1);
 }
+
+// ---------------------------------------------------------------- error answers
+
+impl TestApp {
+    /// Sends `body` as it is, with this content type.
+    async fn send_raw(&self, uri: &str, token: &str, kind: &str, body: &str) -> TestResponse {
+        let request = Request::builder()
+            .method(Method::POST)
+            .uri(uri)
+            .header(header::AUTHORIZATION, format!("Bearer {token}"))
+            .header(header::CONTENT_TYPE, kind)
+            .body(Body::from(body.to_string()))
+            .unwrap();
+        self.send(request).await
+    }
+}
+
+#[track_caller]
+fn assert_error(res: &TestResponse, status: u16, code: &str, message: &str) {
+    assert_eq!(res.status.as_u16(), status, "{message}");
+    assert_eq!(res.headers[header::CONTENT_TYPE], "application/json");
+    assert_eq!(
+        res.json(),
+        json!({"message": message, "status": status, "code": code})
+    );
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn every_refusal_says_why_as_json(pool: PgPool) {
+    let app = test_app(pool);
+    let (token, _) = app.user("alice").await;
+    let json_type = "application/json";
+
+    for (body, status, code, message) in [
+        (
+            "{not json",
+            400,
+            "BAD_REQUEST",
+            "The request isn't valid JSON",
+        ),
+        ("", 400, "BAD_REQUEST", "The request isn't valid JSON"),
+        ("{}", 422, "FORM_ERROR", "name is required"),
+        (
+            r#"{"name": 5}"#,
+            422,
+            "FORM_ERROR",
+            "name has the wrong form",
+        ),
+    ] {
+        let res = app.send_raw("/albums", &token, json_type, body).await;
+        assert_error(&res, status, code, message);
+    }
+    // What was sent isn't repeated: it can be a password.
+    let body = r#"{"email": "a@example.com", "password": 987654321}"#;
+    let res = app.send_raw("/auth/login", &token, json_type, body).await;
+    assert_error(&res, 422, "FORM_ERROR", "password has the wrong form");
+
+    let res = app.send_raw("/albums", &token, "text/plain", "{}").await;
+    let message = "Send the request with Content-Type: application/json";
+    assert_error(&res, 415, "UNSUPPORTED_MEDIA_TYPE", message);
+
+    let big = format!(r#"{{"name": "{}"}}"#, "x".repeat(3 * 1024 * 1024));
+    let res = app.send_raw("/albums", &token, json_type, &big).await;
+    assert_error(&res, 413, "PAYLOAD_TOO_LARGE", "The request is too large");
+
+    let res = app.send_raw("/media", &token, json_type, "{}").await;
+    assert_error(&res, 400, "BAD_REQUEST", "The upload isn't valid form data");
+
+    let get = async |uri: &str| app.request(Method::GET, uri, Some(&token), None, &[]).await;
+    let message = "The address isn't valid";
+    assert_error(&get("/albums/abc").await, 400, "BAD_REQUEST", message);
+    assert_error(&get("/no-such-thing").await, 404, "NOT_FOUND", "Not found");
+
+    let res = app
+        .request(Method::DELETE, "/auth/login", None, None, &[])
+        .await;
+    assert_error(&res, 405, "METHOD_NOT_ALLOWED", "Method not allowed");
+    assert_eq!(res.headers[header::ALLOW], "POST");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn error_answers_have_a_code(pool: PgPool) {
+    let app = test_app(pool.clone());
+    let (token, _) = app.user("alice").await;
+    let get = async |uri: &str, token: Option<&str>| {
+        app.request(Method::GET, uri, token, None, &[]).await
+    };
+
+    let res = app.try_login("alice@example.com", "wrong").await;
+    assert_error(&res, 401, "UNAUTHORIZED", "Invalid credentials");
+    let res = get("/admin/backups", Some(&token)).await;
+    assert_error(&res, 403, "FORBIDDEN", "This is for the admin only");
+    let res = get("/albums/123456", Some(&token)).await;
+    assert_eq!(res.json()["code"], "NOT_FOUND");
+    let res = app.register("alice", "correct horse").await;
+    assert_eq!(res.json()["code"], "CONFLICT");
+    for _ in 0..10 {
+        app.try_login("alice@example.com", "wrong").await;
+    }
+    let res = app.try_login("alice@example.com", "wrong").await;
+    assert_eq!(res.json()["code"], "TOO_MANY_REQUESTS");
+    pool.close().await;
+    let res = get("/auth/verify", Some(&token)).await;
+    assert_eq!(res.json()["code"], "SERVICE_UNAVAILABLE");
+}

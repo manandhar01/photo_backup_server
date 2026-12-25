@@ -1,4 +1,4 @@
-use axum::{extract::State, http::StatusCode, Extension, Json};
+use axum::{extract::State, http::StatusCode, Extension};
 use std::sync::Arc;
 
 use crate::app::AppState;
@@ -7,6 +7,7 @@ use crate::device::{
     services::DeviceService,
 };
 use crate::errors::app_error::AppError;
+use crate::errors::extract::Json;
 use crate::user::models::UserModel;
 
 /// A phone reports a backup attempt.

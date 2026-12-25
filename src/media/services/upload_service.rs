@@ -1,12 +1,12 @@
 use axum::{
     extract::{multipart::MultipartError, Multipart},
     http::StatusCode,
-    Json,
 };
 use tokio::fs;
 
 use crate::app::AppState;
 use crate::errors::app_error::AppError;
+use crate::errors::extract::Json;
 use crate::media::{
     dtos::UploadResponseDto,
     services::{FileService, FinishService, FinishedUpload, UploadNote},

@@ -1,8 +1,4 @@
-use axum::{
-    extract::{Multipart, Path, Query, State},
-    response::Response,
-    Extension, Json,
-};
+use axum::{extract::State, response::Response, Extension};
 use hyper::{HeaderMap, StatusCode};
 use std::sync::Arc;
 use tokio::fs;
@@ -10,6 +6,7 @@ use tokio::fs;
 use crate::album::services::AlbumService;
 use crate::app::AppState;
 use crate::errors::app_error::AppError;
+use crate::errors::extract::{Json, Multipart, Path, Query};
 use crate::media::{
     dtos::{
         CheckHashesPayloadDto, CheckHashesResponseDto, DeviceDetailsPayloadDto,
@@ -56,7 +53,7 @@ async fn optional_metadata(
 pub async fn upload_chunk(
     State(state): State<Arc<AppState>>,
     Extension(user): Extension<UserModel>,
-    multipart: Multipart,
+    Multipart(multipart): Multipart,
 ) -> Result<Json<UploadResponseDto>, AppError> {
     UploadService::upload_chunk(&state, &user, multipart).await
 }
