@@ -18,9 +18,9 @@ use crate::auth::{
 };
 use crate::backup::services::{BackupConfig, BackupService};
 use crate::config::{
-    get_admin_emails, get_backup_config, get_frontend_origins, get_integrity_scan_interval,
-    get_min_free_bytes, get_trash_retention_days, get_trusted_proxies, get_upload_dir,
-    get_upload_temp_ttl, get_video_conversion_enabled,
+    get_admin_emails, get_allow_registration, get_backup_config, get_frontend_origins,
+    get_integrity_scan_interval, get_min_free_bytes, get_trash_retention_days, get_trusted_proxies,
+    get_upload_dir, get_upload_temp_ttl, get_video_conversion_enabled,
 };
 use crate::device::routes::device_routes;
 use crate::errors::app_error::AppError;
@@ -55,6 +55,8 @@ pub struct AppState {
     pub admin_emails: Vec<String>,
     /// Reverse proxies whose `X-Forwarded-For` is believed (TRUSTED_PROXIES).
     pub trusted_proxies: Vec<IpAddr>,
+    /// Whether anyone may register, not only the first account (ALLOW_REGISTRATION).
+    pub allow_registration: bool,
     /// Attempts to sign in and to register.
     pub attempts: Arc<AttemptLimits>,
 }
@@ -67,8 +69,12 @@ impl AppState {
     }
 
     pub fn is_admin(&self, user: &UserModel) -> bool {
+        self.is_admin_email(&user.email)
+    }
+
+    pub fn is_admin_email(&self, email: &str) -> bool {
         // ASCII only: other letters can lower-case to these, and would let someone else in.
-        self.admin_emails.contains(&user.email.to_ascii_lowercase())
+        self.admin_emails.contains(&email.to_ascii_lowercase())
     }
 
     pub fn ensure_admin(&self, user: &UserModel) -> Result<(), AppError> {
@@ -130,6 +136,7 @@ pub async fn create_app() -> Router {
         uploads: UploadFinisher::default(),
         admin_emails: get_admin_emails(),
         trusted_proxies,
+        allow_registration: get_allow_registration(),
         attempts: Default::default(),
     });
     if state.admin_emails.is_empty() {

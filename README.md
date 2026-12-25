@@ -49,7 +49,7 @@ PostgreSQL · jsonwebtoken · ffmpeg
 
 | Method | Route | Description |
 | --- | --- | --- |
-| `POST` | `/auth/register` | Create an account |
+| `POST` | `/auth/register` | Create an account; `403` when registration is closed |
 | `POST` | `/auth/login` | Log in and receive tokens |
 | `POST` | `/auth/refresh-tokens` | Exchange a refresh token for new tokens |
 | `POST` | `/auth/logout` | End the sign-in of the refresh token sent as the bearer token (`204`) |
@@ -97,6 +97,17 @@ An email belongs to one account, whatever its letter case. If a database from be
 accounts whose emails differ only in letter case, the server doesn't start. It logs their ids and
 changes nothing: give all but one of them another email (`update users set email = '...' where id =
 ...`), then start it again.
+
+**Registering.** The first account can always be registered; after that registration is closed
+(`403`) unless `ALLOW_REGISTRATION=true`. So register your own account right after the first start,
+before others can reach the server. Deleting accounts doesn't open it again.
+
+To add someone later, set `ALLOW_REGISTRATION=true`, restart, let them register, then remove it and
+restart again.
+
+An address in `ADMIN_EMAILS` can only be registered as that first account, because nothing proves
+that an email belongs to whoever types it. To make someone else an admin, let them register first,
+then add their address to `ADMIN_EMAILS`.
 
 **Limits.** In 15 minutes, 10 wrong passwords are allowed for one account and 30 from one visitor (an
 IP address, or an IPv6 network). After that `/auth/login` answers `429` with `Retry-After`, even for
@@ -290,6 +301,7 @@ Uploaded files are stored under `UPLOAD_DIR` (default `./uploads`).
 | `BACKUP_KEEP_REMOVED_DAYS` | `30` | Days files deleted from the library stay in the backup's `removed/` folder |
 | `PG_DUMP_PATH` | `pg_dump` | The `pg_dump` program to use |
 | `FRONTEND_ORIGIN` | any origin | Comma-separated CORS allow-list |
+| `ALLOW_REGISTRATION` | `false` | `true` lets anyone who can reach the server make an account. Otherwise only the first account can be registered; see Registering above |
 | `TRUSTED_PROXIES` | none | Comma-separated IP addresses of reverse proxies whose `X-Forwarded-For` is believed; see Limits above. The server doesn't start if one can't be read |
 | `ADMIN_EMAILS` | none | Comma-separated emails of admin accounts, which can see every account's phone backups (`/admin/backups`) and start integrity scans and backups by hand. Scheduled scans and backups run regardless |
 
