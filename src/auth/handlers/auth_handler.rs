@@ -1,9 +1,9 @@
 use axum::{
+    Extension,
     extract::{ConnectInfo, State},
     http::{HeaderMap, StatusCode},
-    Extension,
 };
-use axum_extra::{headers::UserAgent, TypedHeader};
+use axum_extra::{TypedHeader, headers::UserAgent};
 use core::net::SocketAddr;
 use sqlx::PgPool;
 use std::sync::Arc;

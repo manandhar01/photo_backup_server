@@ -1,7 +1,7 @@
 //! Limits on guessing passwords and on registering. Only these: a device that is signed in is
 //! never limited. Counts are kept in memory and start again with the server.
 
-use mainstay::limit::{visitor, Limiter};
+use mainstay::limit::{Limiter, visitor};
 use std::{net::IpAddr, time::Duration};
 
 use crate::errors::app_error::AppError;

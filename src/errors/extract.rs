@@ -3,9 +3,9 @@
 
 use axum::{
     extract::{
+        FromRequest, FromRequestParts, Request,
         multipart::MultipartRejection,
         rejection::{PathRejection, QueryRejection},
-        FromRequest, FromRequestParts, Request,
     },
     response::{IntoResponse, Response},
 };

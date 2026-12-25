@@ -4,18 +4,18 @@
 //! `./migrations` on it. Uploaded files go to a per-test temp directory.
 
 use axum::{
-    body::{to_bytes, Body, Bytes},
-    extract::connect_info::MockConnectInfo,
-    http::{header, HeaderMap, Method, Request, StatusCode},
     Router,
+    body::{Body, Bytes, to_bytes},
+    extract::connect_info::MockConnectInfo,
+    http::{HeaderMap, Method, Request, StatusCode, header},
 };
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use sqlx::PgPool;
 use std::{net::SocketAddr, path::Path, sync::Arc};
 use tempfile::TempDir;
 use tower::ServiceExt;
 
-use crate::app::{build_router, AppState};
+use crate::app::{AppState, build_router};
 use crate::backup::services::{BackupConfig, PgAddress};
 use crate::config::TokenSettings;
 use mainstay::secret::Secret;
@@ -1924,9 +1924,11 @@ async fn heic_photo_gets_metadata_thumbnail_and_jpeg_preview(pool: PgPool) {
             .await,
         StatusCode::NO_CONTENT
     );
-    assert!(files_under(app.upload_dir.path())
-        .iter()
-        .all(|p| !p.to_string_lossy().contains("/previews/")));
+    assert!(
+        files_under(app.upload_dir.path())
+            .iter()
+            .all(|p| !p.to_string_lossy().contains("/previews/"))
+    );
 }
 
 #[sqlx::test(migrations = "./migrations")]
@@ -3280,9 +3282,11 @@ async fn timeline_lists_months_with_list_offsets(pool: PgPool) {
     };
 
     // Nothing uploaded yet.
-    assert!(timeline("/media/timeline".into(), alice.clone(), json!({}))
-        .await
-        .is_empty());
+    assert!(
+        timeline("/media/timeline".into(), alice.clone(), json!({}))
+            .await
+            .is_empty()
+    );
 
     let mut ids = Vec::new();
     for i in 1..=4u8 {
@@ -3428,9 +3432,11 @@ async fn timeline_lists_months_with_list_offsets(pool: PgPool) {
     assert_eq!(res.status, StatusCode::NOT_FOUND);
 
     // Bob sees none of Alice's months.
-    assert!(timeline("/media/timeline".into(), bob.clone(), json!({}))
-        .await
-        .is_empty());
+    assert!(
+        timeline("/media/timeline".into(), bob.clone(), json!({}))
+            .await
+            .is_empty()
+    );
 
     // Bad input.
     for body in [json!({ "tz": "Mars/Olympus" }), json!({ "tz": "" })] {
@@ -4479,10 +4485,12 @@ async fn similar_photos_are_grouped_and_can_be_dismissed(pool: PgPool) {
     assert!(keep == original || keep == edited, "{keep}");
     assert_eq!(groups[0]["items"][0]["id"], keep);
     assert_eq!(groups[0]["items"][2]["id"], copy, "smallest last");
-    assert!(similar(bob.clone(), json!({})).await["groups"]
-        .as_array()
-        .unwrap()
-        .is_empty());
+    assert!(
+        similar(bob.clone(), json!({})).await["groups"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
 
     // Photos stored before hashing get hashed by the background pass, upright
     // even when the user has turned them.
@@ -4546,10 +4554,12 @@ async fn similar_photos_are_grouped_and_can_be_dismissed(pool: PgPool) {
         dismiss(alice.clone(), json!([copy, original])).await,
         StatusCode::NO_CONTENT
     );
-    assert!(similar(alice.clone(), json!({})).await["groups"]
-        .as_array()
-        .unwrap()
-        .is_empty());
+    assert!(
+        similar(alice.clone(), json!({})).await["groups"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
 
     // A looser match still respects it; a stricter one is allowed; too loose isn't.
     assert!(
@@ -6358,9 +6368,11 @@ async fn stored_password(pool: &PgPool, username: &str) -> String {
 async fn old_passwords_work_and_are_stored_anew(pool: PgPool) {
     let app = test_app(pool.clone());
     app.user("alice").await;
-    assert!(stored_password(&pool, "alice")
-        .await
-        .starts_with("$argon2id$"));
+    assert!(
+        stored_password(&pool, "alice")
+            .await
+            .starts_with("$argon2id$")
+    );
     sqlx::query("update users set password = $1 where username = 'alice'")
         .bind(BCRYPT_CORRECT_HORSE)
         .execute(&pool)
@@ -6372,9 +6384,11 @@ async fn old_passwords_work_and_are_stored_anew(pool: PgPool) {
     assert_eq!(stored_password(&pool, "alice").await, BCRYPT_CORRECT_HORSE);
 
     assert_eq!(app.login_status("alice@example.com").await, StatusCode::OK);
-    assert!(stored_password(&pool, "alice")
-        .await
-        .starts_with("$argon2id$"));
+    assert!(
+        stored_password(&pool, "alice")
+            .await
+            .starts_with("$argon2id$")
+    );
     assert_eq!(app.login_status("alice@example.com").await, StatusCode::OK);
     let res = app.try_login("alice@example.com", "wrong").await;
     assert_eq!(res.status, StatusCode::UNAUTHORIZED);

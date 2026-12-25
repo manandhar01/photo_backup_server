@@ -70,7 +70,7 @@ fn list_files(root: &Path, skip_temp: bool) -> io::Result<Vec<PathBuf>> {
         let entries = match fs::read_dir(root.join(&rel)) {
             Ok(entries) => entries,
             Err(e) if e.kind() == io::ErrorKind::NotFound && rel.as_os_str().is_empty() => {
-                return Ok(files)
+                return Ok(files);
             }
             Err(e) => return Err(e),
         };
@@ -399,9 +399,11 @@ mod tests {
         assert!(!d.removed.join("2026-12-01/u1/thumbnails").exists());
 
         let leftovers: Vec<_> = list_files(&d.files, false).unwrap();
-        assert!(leftovers
-            .iter()
-            .all(|p| !p.to_string_lossy().ends_with(".part")));
+        assert!(
+            leftovers
+                .iter()
+                .all(|p| !p.to_string_lossy().ends_with(".part"))
+        );
     }
 
     #[test]

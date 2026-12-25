@@ -8,7 +8,7 @@ use std::sync::Arc;
 use crate::app::AppState;
 use crate::auth::{
     dtos::RefreshTokenPayloadDto,
-    middlewares::{check_token, TokenKind},
+    middlewares::{TokenKind, check_token},
     services::AuthService,
 };
 

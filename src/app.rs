@@ -1,11 +1,11 @@
 use axum::{
-    extract::State,
-    http::{header, HeaderMap, HeaderValue, Method},
-    routing::get,
     Router,
+    extract::State,
+    http::{HeaderMap, HeaderValue, Method, header},
+    routing::get,
 };
 use mainstay::{health::Health, serve::Stop};
-use sqlx::{postgres::PgPoolOptions, PgPool};
+use sqlx::{PgPool, postgres::PgPoolOptions};
 use std::{
     net::{IpAddr, SocketAddr},
     path::PathBuf,
@@ -243,9 +243,10 @@ mod tests {
             .body(Body::empty())
             .unwrap();
         let res = app.oneshot(other).await.unwrap();
-        assert!(res
-            .headers()
-            .get(header::ACCESS_CONTROL_ALLOW_ORIGIN)
-            .is_none());
+        assert!(
+            res.headers()
+                .get(header::ACCESS_CONTROL_ALLOW_ORIGIN)
+                .is_none()
+        );
     }
 }

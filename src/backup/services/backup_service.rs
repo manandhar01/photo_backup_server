@@ -9,8 +9,8 @@ use tokio::{fs, process::Command};
 
 use crate::app::AppState;
 use crate::backup::services::{
-    file_sync::{self, SyncStats, REMOVED_DIR},
     PgAddress,
+    file_sync::{self, REMOVED_DIR, SyncStats},
 };
 use crate::errors::app_error::AppError;
 use crate::storage::dtos::BackupRunDto;
@@ -237,10 +237,11 @@ impl BackupService {
         while let Ok(Some(entry)) = entries.next_entry().await {
             let name = entry.file_name().to_string_lossy().into_owned();
             let dump = name.strip_suffix(".part").unwrap_or_default();
-            if dump.starts_with(DUMP_PREFIX) && dump.ends_with(DUMP_SUFFIX) {
-                if let Err(e) = fs::remove_file(entry.path()).await {
-                    tracing::warn!("Could not remove unfinished database copy {name}: {e}");
-                }
+            if dump.starts_with(DUMP_PREFIX)
+                && dump.ends_with(DUMP_SUFFIX)
+                && let Err(e) = fs::remove_file(entry.path()).await
+            {
+                tracing::warn!("Could not remove unfinished database copy {name}: {e}");
             }
         }
     }

@@ -1,4 +1,4 @@
-use rand::{distr::Alphanumeric, RngExt};
+use rand::{RngExt, distr::Alphanumeric};
 use sha2::{Digest, Sha256};
 use std::{
     fs::File,

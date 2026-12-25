@@ -8,10 +8,10 @@ use std::{
 
 use axum::{body::Body, http::header, response::Response};
 use chrono::NaiveDateTime;
-use rand::{distr::Alphanumeric, RngExt};
+use rand::{RngExt, distr::Alphanumeric};
 use tokio::io::{AsyncWriteExt, DuplexStream};
 use tokio_util::io::ReaderStream;
-use zip::{write::SimpleFileOptions, CompressionMethod, ZipWriter};
+use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
 
 use crate::album::services::AlbumService;
 use crate::errors::app_error::AppError;
@@ -99,7 +99,7 @@ impl ZipService {
             _ => {
                 return Err(AppError::BadRequest(
                     "Send either media_ids or album_id".into(),
-                ))
+                ));
             }
         };
 

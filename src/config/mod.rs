@@ -3,7 +3,7 @@
 
 use axum::http::HeaderValue;
 use mainstay::{
-    config::{from_vars, min_length, ConfigError},
+    config::{ConfigError, from_vars, min_length},
     secret::Secret,
 };
 use serde::Deserialize;

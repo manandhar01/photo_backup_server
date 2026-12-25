@@ -1,4 +1,4 @@
-use axum::{extract::State, response::Response, Extension};
+use axum::{Extension, extract::State, response::Response};
 use hyper::{HeaderMap, StatusCode};
 use std::sync::Arc;
 use tokio::fs;
@@ -11,19 +11,19 @@ use crate::media::{
     dtos::{
         CheckHashesPayloadDto, CheckHashesResponseDto, DeviceDetailsPayloadDto,
         DeviceDetailsResponseDto, DismissSimilarPayloadDto, EmptyTrashResponseDto,
-        MediaDetailResponseDto, MediaDownloadPayloadDto, MediaListPayloadDto, MediaListResponseDto,
-        MediaTimelinePayloadDto, MediaTimelineResponseDto, OnThisDayPayloadDto,
-        OnThisDayResponseDto, PlacesPayloadDto, PlacesResponseDto, RotatePayloadDto,
-        RotateResponseDto, SimilarPayloadDto, SimilarResponseDto, TrashListPayloadDto,
-        TrashListResponseDto, UploadResponseDto, ZipPayloadDto, ZipPreparedDto,
-        MAX_HASHES_PER_REQUEST,
+        MAX_HASHES_PER_REQUEST, MediaDetailResponseDto, MediaDownloadPayloadDto,
+        MediaListPayloadDto, MediaListResponseDto, MediaTimelinePayloadDto,
+        MediaTimelineResponseDto, OnThisDayPayloadDto, OnThisDayResponseDto, PlacesPayloadDto,
+        PlacesResponseDto, RotatePayloadDto, RotateResponseDto, SimilarPayloadDto,
+        SimilarResponseDto, TrashListPayloadDto, TrashListResponseDto, UploadResponseDto,
+        ZipPayloadDto, ZipPreparedDto,
     },
     enums::media_type_enum::MediaTypeEnum,
     models::{MediaMetadataModel, MediaModel},
     services::{
         DeviceDetailsService, DownloadService, FileService, MediaMetadataService, MediaService,
-        PhotoService, SimilarService, ThumbnailService, TrashService, UploadService, ZipService,
-        PLAYBACK_CONVERTED,
+        PLAYBACK_CONVERTED, PhotoService, SimilarService, ThumbnailService, TrashService,
+        UploadService, ZipService,
     },
 };
 use crate::user::models::UserModel;

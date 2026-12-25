@@ -1,6 +1,6 @@
 use chrono::{DateTime, Utc};
 use std::{
-    collections::{hash_map::Entry, HashMap},
+    collections::{HashMap, hash_map::Entry},
     path::{Path, PathBuf},
 };
 use tokio::fs;
@@ -251,13 +251,13 @@ impl TrashService {
     }
 
     async fn remove_file(path: &Path, media_id: i32) {
-        if let Err(e) = fs::remove_file(path).await {
-            if e.kind() != std::io::ErrorKind::NotFound {
-                tracing::warn!(
-                    "Failed to remove {} for media {media_id}: {e}",
-                    path.display()
-                );
-            }
+        if let Err(e) = fs::remove_file(path).await
+            && e.kind() != std::io::ErrorKind::NotFound
+        {
+            tracing::warn!(
+                "Failed to remove {} for media {media_id}: {e}",
+                path.display()
+            );
         }
     }
 }

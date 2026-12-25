@@ -1,4 +1,4 @@
-use axum::{extract::State, http::StatusCode, Extension};
+use axum::{Extension, extract::State, http::StatusCode};
 use std::sync::Arc;
 
 use crate::album::{
