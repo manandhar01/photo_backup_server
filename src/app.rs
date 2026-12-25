@@ -49,7 +49,8 @@ pub struct AppState {
 
 impl AppState {
     pub fn is_admin(&self, user: &UserModel) -> bool {
-        self.admin_emails.contains(&user.email.to_lowercase())
+        // ASCII only: other letters can lower-case to these, and would let someone else in.
+        self.admin_emails.contains(&user.email.to_ascii_lowercase())
     }
 
     pub fn ensure_admin(&self, user: &UserModel) -> Result<(), AppError> {

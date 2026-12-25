@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "select * from users where email ilike $1 and deleted_at is null",
+  "query": "select * from users where lower(email) = lower($1) and deleted_at is null",
   "describe": {
     "columns": [
       {
@@ -132,5 +132,5 @@
       true
     ]
   },
-  "hash": "04b32d4d0dac604582e12fc3044f7d3803fdca75aa6b8c1fb6dd2d8f39321547"
+  "hash": "e8526ac49fde74415898466318d921cac3a68a362d6f193b55b7e9bc0ae3f1f9"
 }

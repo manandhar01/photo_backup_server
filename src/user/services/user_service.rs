@@ -33,10 +33,11 @@ impl UserService {
         Ok(user)
     }
 
+    /// The live account with this email, whatever its letter case.
     pub async fn find_user_by_email(pool: &PgPool, email: &str) -> sqlx::Result<Option<UserModel>> {
         sqlx::query_as!(
             UserModel,
-            r#"select * from users where email ilike $1 and deleted_at is null"#,
+            r#"select * from users where lower(email) = lower($1) and deleted_at is null"#,
             email
         )
         .fetch_optional(pool)

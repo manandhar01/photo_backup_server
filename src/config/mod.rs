@@ -147,7 +147,7 @@ pub fn get_admin_emails() -> Vec<String> {
     env::var("ADMIN_EMAILS")
         .unwrap_or_default()
         .split(',')
-        .map(|s| s.trim().to_lowercase())
+        .map(|s| s.trim().to_ascii_lowercase())
         .filter(|s| !s.is_empty())
         .collect()
 }
