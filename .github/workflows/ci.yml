@@ -2,6 +2,16 @@ name: CI
 
 on:
   pull_request:
+  # Pull requests can only reuse what master saved, so master runs too, but only when that
+  # has to be built again.
+  push:
+    branches: [master]
+    paths:
+      - Cargo.lock
+      - Cargo.toml
+      - rust-toolchain.toml
+      - .cargo/**
+      - .github/workflows/ci.yml
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -19,7 +29,9 @@ jobs:
           POSTGRES_PASSWORD: postgres
         ports:
           - 5432:5432
+        # In memory: the tests make over a hundred databases, all thrown away.
         options: >-
+          --tmpfs /var/lib/postgresql
           --health-cmd "pg_isready -U postgres"
           --health-interval 5s
           --health-timeout 5s
@@ -29,6 +41,8 @@ jobs:
       # scripts/check.sh and #[sqlx::test] make their own databases on this server.
       DATABASE_URL: postgres://postgres:postgres@localhost:5432/postgres
       CARGO_TERM_COLOR: always
+      # Quicker to build and to save; panics still name their file and line.
+      CARGO_PROFILE_DEV_DEBUG: 0
 
     steps:
       - uses: actions/checkout@v4
@@ -56,6 +70,8 @@ jobs:
         run: rustup toolchain install
 
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/master' }}
 
       # Does nothing when the cache already has this version.
       - name: Install sqlx-cli
