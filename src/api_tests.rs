@@ -1441,14 +1441,14 @@ async fn expired_trash_is_purged(pool: PgPool) {
         .unwrap();
 
     let cutoff = chrono::Utc::now() - chrono::Duration::days(30);
-    let purged = crate::media::services::TrashService::purge_trashed_before(
-        &app.db,
-        app.upload_dir.path(),
-        cutoff,
-    )
-    .await
-    .unwrap();
+    let purged = crate::media::services::TrashService::purge_trashed_before(&app.db, cutoff)
+        .await
+        .unwrap();
     assert_eq!(purged, 1);
+    let cleaned = crate::media::services::TrashService::remove_leftover_files(&app.state)
+        .await
+        .unwrap();
+    assert_eq!(cleaned, 1);
 
     let trash = app.trash(&alice).await;
     assert_eq!(trash["pagination"]["total"], 1);
@@ -6888,4 +6888,84 @@ async fn background_work_runs_and_stops_quickly(pool: PgPool) {
     let late = workers.stop(Duration::from_secs(3)).await;
     assert!(late.is_empty(), "{late:?}");
     assert!(asked.elapsed() < Duration::from_secs(2));
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn files_left_by_a_cut_off_deletion_are_removed_later(pool: PgPool) {
+    use crate::media::services::TrashService;
+
+    let app = test_app(pool.clone());
+    let (alice, _) = app.user("alice").await;
+    let mut ids = Vec::new();
+    for seed in 1..=4 {
+        let res = app
+            .upload_chunk(&alice, &format!("p{seed}.png"), 0, 1, &png_variant(seed))
+            .await;
+        ids.push(res.json()["media_id"].as_i64().unwrap() as i32);
+    }
+    let (cut_off, back_again, trashed, live) = (ids[0], ids[1], ids[2], ids[3]);
+    app.status(Method::DELETE, &format!("/media/{trashed}"), &alice)
+        .await;
+    let listed = async || {
+        sqlx::query_scalar::<_, i32>("select media_id from files_to_remove order by 1")
+            .fetch_all(&pool)
+            .await
+            .unwrap()
+    };
+
+    // Deleted for good, and then the server was cut off before it removed the files.
+    for id in [cut_off, back_again] {
+        sqlx::query("update media set trashed_at = now(), deleted_at = now() where id = $1")
+            .bind(id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("insert into files_to_remove values ($1)")
+            .bind(id)
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+    // The upload of this one was tried again, which stored it under the same name.
+    let kept: i32 = sqlx::query_scalar(
+        "insert into media (user_id, filename, filepath, media_type)
+         select user_id, filename, filepath, media_type from media where id = $1 returning id",
+    )
+    .bind(back_again)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+
+    // The disk isn't mounted: nothing is crossed off.
+    let (root, away) = (app.upload_dir.path(), tempfile::tempdir().unwrap());
+    let folder = std::fs::read_dir(root).unwrap().next().unwrap().unwrap();
+    let elsewhere = away.path().join("folder");
+    let gone = app.stored_path(cut_off as i64).await;
+    std::fs::rename(folder.path(), &elsewhere).unwrap();
+    let done = TrashService::remove_leftover_files(&app.state)
+        .await
+        .unwrap();
+    assert_eq!(done, 1, "only the one that is in use, and so stays");
+    assert_eq!(listed().await, [cut_off]);
+    std::fs::rename(&elsewhere, folder.path()).unwrap();
+
+    let done = TrashService::remove_leftover_files(&app.state)
+        .await
+        .unwrap();
+    assert_eq!(done, 1);
+    assert!(listed().await.is_empty());
+    assert!(!gone.exists());
+    for id in [kept, trashed, live] {
+        assert!(app.stored_path(id as i64).await.exists(), "media {id}");
+    }
+    assert_eq!(stored_media_files(root).len(), 3);
+    assert_eq!(thumbnail_files(root).len(), 3);
+
+    // An ordinary deletion leaves nothing to do.
+    let res = app
+        .request(Method::DELETE, "/media/trash", Some(&alice), None, &[])
+        .await;
+    assert_eq!(res.json()["deleted"], 1);
+    assert!(listed().await.is_empty());
+    assert_eq!(stored_media_files(root).len(), 2);
 }

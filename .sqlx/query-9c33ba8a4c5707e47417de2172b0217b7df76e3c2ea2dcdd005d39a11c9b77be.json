@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "insert into files_to_remove (media_id) select unnest($1::int4[])",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int4Array"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "9c33ba8a4c5707e47417de2172b0217b7df76e3c2ea2dcdd005d39a11c9b77be"
+}

@@ -166,9 +166,13 @@ async fn sweep_uploads(state: Arc<AppState>) -> Result<(), AppError> {
 
 async fn purge_trash(state: Arc<AppState>) -> Result<(), AppError> {
     let cutoff = Utc::now() - chrono::Duration::days(state.trash_retention_days.into());
-    let n = TrashService::purge_trashed_before(&state.db, &state.upload_dir, cutoff).await?;
+    let n = TrashService::purge_trashed_before(&state.db, cutoff).await?;
     if n > 0 {
         tracing::info!("Permanently deleted {n} item(s) from the trash");
+    }
+    let n = TrashService::remove_leftover_files(&state).await?;
+    if n > 0 {
+        tracing::info!("Removed the files of {n} deleted item(s)");
     }
     Ok(())
 }
