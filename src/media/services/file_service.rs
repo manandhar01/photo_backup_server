@@ -10,6 +10,10 @@ use crate::errors::app_error::AppError;
 use crate::user::{models::UserModel, services::UserService};
 use crate::utility::hex::to_hex;
 
+/// Longest part of a stored name that comes from the client. File systems allow 255 bytes; the
+/// random prefix takes 22, and names made from it (`.r270.jpg.part`) up to 14 more.
+const MAX_NAME_BYTES: usize = 200;
+
 pub struct FileService {}
 
 impl FileService {
@@ -52,16 +56,9 @@ impl FileService {
             })
             .collect();
 
-        // Strip leading dots so the name can never be "." / ".." or a hidden file,
-        // and cap the length to stay well under filesystem name limits.
-        sanitized = sanitized
-            .trim()
-            .trim_start_matches('.')
-            .chars()
-            .take(200)
-            .collect::<String>()
-            .trim()
-            .to_string();
+        // Strip leading dots so the name can never be "." / ".." or a hidden file.
+        sanitized = sanitized.trim().trim_start_matches('.').to_string();
+        sanitized = Self::shorten(&sanitized, MAX_NAME_BYTES).trim().to_string();
 
         if sanitized.is_empty() {
             sanitized = "default_filename".to_string();
@@ -70,6 +67,20 @@ impl FileService {
         let prefix = Self::generate_random_prefix(8);
 
         format!("{prefix}{sanitized}")
+    }
+
+    /// `name` in at most `max` bytes, cut between characters, with its extension if it has one.
+    fn shorten(name: &str, max: usize) -> String {
+        if name.len() <= max {
+            return name.to_string();
+        }
+        let extension = name
+            .rfind('.')
+            .map(|dot| &name[dot..])
+            .filter(|e| e.len() <= 10 && e[1..].chars().all(|c| c.is_ascii_alphanumeric()))
+            .unwrap_or_default();
+        let end = name.floor_char_boundary(max - extension.len());
+        format!("{}{extension}", name[..end].trim_end())
     }
 
     /// `{upload_dir}/{user_uuid}/thumbnails/{stem}.webp` for a stored media filename.
@@ -187,9 +198,28 @@ mod tests {
     }
 
     #[test]
-    fn sanitize_caps_length() {
-        let name = FileService::sanitize_filename(&"a".repeat(1000));
-        assert!(name.len() < 260);
+    fn sanitize_leaves_room_for_every_name_made_from_it() {
+        // One, two, three and four bytes a letter; Linux allows 255 bytes, not letters.
+        for letter in ["a", "é", "फ", "😀"] {
+            for extension in ["", ".jpg", ".notreallyanextension"] {
+                let name =
+                    FileService::sanitize_filename(&format!("{}{extension}", letter.repeat(1000)));
+                let stem = Path::new(&name).file_stem().unwrap().to_str().unwrap();
+                // The longest one: a turned photo's preview while it is written.
+                let longest = format!("{stem}.r270.jpg.part");
+                assert!(longest.len() <= 255, "{} bytes", longest.len());
+                assert!(name.len() + ".part".len() <= 255, "{} bytes", name.len());
+                assert!(name.len() > 200, "cut more than needed: {}", name.len());
+            }
+        }
+    }
+
+    #[test]
+    fn sanitize_keeps_the_extension_of_a_long_name() {
+        let name = FileService::sanitize_filename(&format!("{}.jpg", "फोटो ".repeat(60)));
+        assert!(name.ends_with(".jpg"), "{name}");
+        assert!(name.contains("फोटो फोटो"), "{name}");
+        assert!(FileService::sanitize_filename("छोटो नाम.jpg").ends_with("छोटो नाम.jpg"));
     }
 
     #[test]

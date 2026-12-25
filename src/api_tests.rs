@@ -5867,3 +5867,28 @@ async fn a_finished_retry_clears_the_failed_try(pool: PgPool) {
     assert_eq!(finish_folders(&app), 0);
     assert_eq!(count(&pool, "media").await, 1);
 }
+
+#[sqlx::test(migrations = "./migrations")]
+async fn photos_with_long_names_in_any_script_are_stored(pool: PgPool) {
+    let app = test_app(pool);
+    let (alice, _) = app.user("alice").await;
+    // 80 letters, but 240 bytes: a name a phone on Linux can have.
+    let name = format!("{}.png", "फ".repeat(80));
+
+    let res = app
+        .upload_chunk_with_id(&alice, &name, Some("a"), 0, 1, &png_bytes())
+        .await;
+    assert_eq!(res.status, StatusCode::OK, "{:?}", res.json());
+    assert_eq!(stored_media_files(app.upload_dir.path()).len(), 1);
+    assert_eq!(thumbnail_files(app.upload_dir.path()).len(), 1);
+    for path in files_under(app.upload_dir.path()) {
+        assert!(path.file_name().unwrap().len() <= 241, "{path:?}");
+    }
+
+    // The whole name is still what is shown.
+    let id = res.json()["media_id"].clone();
+    let detail = app
+        .json(Method::GET, &format!("/media/{id}"), &alice, None)
+        .await;
+    assert!(detail.json().to_string().contains(&name));
+}
