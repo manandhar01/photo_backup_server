@@ -11,8 +11,9 @@ Two things matter more than anything else:
    token or a deleted account. If the server can't tell, for example because its database doesn't
    answer, it is `503`.
 
-`README.md` is the reference for the API, the settings, backups and restoring. Update it, and
-`env.example`, in the same change as the behaviour.
+Update the documentation in the same change as the behaviour. `docs/api.md` has the routes,
+`docs/running.md` and `env.example` the settings, and backups and restoring are in `docs/running.md`
+and `src/backup/services/restore_notes.txt`. Keep `README.md` short: it's for someone new.
 
 ## Commands
 
@@ -22,7 +23,7 @@ scripts/prepare-sqlx.sh  # after changing a query or adding a migration; commit 
 cargo test NAME          # some tests
 ```
 
-They need Postgres, `pg_dump`, `ffmpeg` and `sqlx-cli`; see Tests in the README. `check.sh` doesn't
+They need Postgres, `pg_dump`, `ffmpeg` and `sqlx-cli`; see Development in the README. `check.sh` doesn't
 build the normal binary: run `cargo build` before trying a change on a real server.
 
 ## Never
@@ -68,5 +69,6 @@ working. Read how both clients use a route before changing what it answers.
 - **Files that must survive a power cut:** write them with `utility::durable`. Make others under a
   `.part` name and rename them, so that nobody sees half a file.
 - **Blocking work** (files, hashing, images) goes in `spawn_blocking`.
-- **Settings:** add them to `config/mod.rs` with a check. A test fails if one isn't in the README.
+- **Settings:** add them to `config/mod.rs` with a check. A test fails if one isn't in `docs/running.md` and
+  `env.example`.
 - **Bug fixes** start with a test that fails.

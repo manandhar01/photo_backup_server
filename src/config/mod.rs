@@ -456,10 +456,10 @@ mod tests {
 
     #[test]
     fn every_setting_is_documented() {
-        let readme = include_str!("../../README.md");
+        let docs = include_str!("../../docs/running.md");
         let example = include_str!("../../env.example");
         for name in NAMES {
-            assert!(readme.contains(&format!("| `{name}` |")), "README: {name}");
+            assert!(docs.contains(&format!("| `{name}` |")), "docs: {name}");
             let line = format!("{name}=");
             assert!(example.lines().any(|l| l.starts_with(&line)), "{name}");
         }

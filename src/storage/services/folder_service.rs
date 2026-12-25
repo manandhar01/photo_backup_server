@@ -96,8 +96,8 @@ impl Mark {
 fn log_missing(folder: Folder, dir: Option<&Path>, problem: &str) {
     tracing::error!(
         "The {} folder {} isn't the one this server uses: {problem}. Is its disk mounted? Nothing \
-         is written or removed there until it is back. If it is a new disk, see \"Disks\" in the \
-         documentation",
+         is written or removed there until it is back. If it is a new disk, see \"Disks\" in \
+         docs/running.md",
         folder.name(),
         dir.unwrap_or(Path::new("?")).display()
     );
