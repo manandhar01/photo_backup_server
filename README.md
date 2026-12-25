@@ -147,7 +147,7 @@ by an hourly background job.
 
 Clients should send the same random `uploadId` (letters, digits, `-`, `_`; up to 128 characters)
 with every chunk of one upload. This keeps two uploads that share a file name and chunk count
-apart. Without it, those uploads share server-side state and can corrupt each other.
+apart. Without it, two such uploads of more than one chunk, sent at the same time, can still mix.
 
 When the last chunk of an upload arrives, the response includes `media_id`. If the user already
 has a file with the same SHA-256, the new copy is discarded and the response has
@@ -155,6 +155,14 @@ has a file with the same SHA-256, the new copy is discarded and the response has
 and the response also has `"restored": true`. If the stored copy is missing or no longer
 matches its recorded size and SHA-256, the new upload replaces it and the response has
 `"repaired": true`.
+
+A `media_id` means the photo is safely stored: its file is synced to disk and its rows are
+saved. Only then are the chunks deleted. Finishing goes on if the client disconnects, and if it
+fails the chunks are kept: sending the last chunk again tries again, and the server also tries by
+itself, at start-up and then after 1 minute, 2, 4 and so on up to 12 hours. Each failure is logged
+as an error with the upload's folder name. A client that sent an `uploadId` and lost the answer can
+send the last chunk again: for about a day (`UPLOAD_TEMP_TTL_HOURS`) it gets the same answer, as long
+as the photo is still in the library with its file intact.
 
 ### Integrity scans
 
@@ -232,7 +240,7 @@ Uploaded files are stored under `UPLOAD_DIR` (default `./uploads`).
 | `JWT_REFRESH_VALIDITY` | `7776000` | Refresh token lifetime, seconds (90 days). Every refresh issues a new token, so this is how long a device, e.g. a phone backing up in the background, can go without connecting before signing in again |
 | `UPLOAD_DIR` | `./uploads` | Storage root for uploads and thumbnails |
 | `MAX_CHUNK_BYTES` | `16777216` | Max size of one upload chunk |
-| `UPLOAD_TEMP_TTL_HOURS` | `24` | Unfinished uploads with no new chunks for this long are deleted (checked hourly) |
+| `UPLOAD_TEMP_TTL_HOURS` | `24` | Uploads still missing chunks, with no new ones for this long, are deleted (checked hourly). Complete uploads are never deleted this way |
 | `TRASH_RETENTION_DAYS` | `30` | Days media stays in the trash before it is deleted for good (checked hourly) |
 | `INTEGRITY_SCAN_INTERVAL_HOURS` | `168` | Hours between integrity scans (checked hourly; the first runs at startup). `0` turns scheduled scans off |
 | `MIN_FREE_SPACE_MB` | `1024` | Uploads that would leave less free disk space than this are refused with `507`. `0` turns the check off |

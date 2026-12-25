@@ -18,8 +18,8 @@ use crate::device::routes::device_routes;
 use crate::errors::app_error::AppError;
 use crate::media::routes::media_routes;
 use crate::media::services::{
-    CaptureDateService, CleanupService, DateQueue, LocationService, PlaybackQueue, PlaybackService,
-    SimilarService, ThumbnailService, TrashService,
+    CaptureDateService, CleanupService, DateQueue, FinishService, LocationService, PlaybackQueue,
+    PlaybackService, SimilarService, ThumbnailService, TrashService, UploadFinisher,
 };
 use crate::storage::{routes::storage_routes, services::IntegrityService};
 use crate::test::routes::test_routes;
@@ -41,6 +41,8 @@ pub struct AppState {
     pub playback: PlaybackQueue,
     /// Wakes the capture date worker (see CaptureDateService).
     pub dates: DateQueue,
+    /// Uploads being finished (see FinishService).
+    pub uploads: UploadFinisher,
     /// Lowercase emails of admin accounts (ADMIN_EMAILS).
     pub admin_emails: Vec<String>,
 }
@@ -85,6 +87,7 @@ pub async fn create_app() -> Router {
         backup: get_backup_config(),
         playback: PlaybackQueue::default(),
         dates: DateQueue::default(),
+        uploads: UploadFinisher::default(),
         admin_emails: get_admin_emails(),
     });
     if state.admin_emails.is_empty() {
@@ -106,6 +109,7 @@ pub async fn create_app() -> Router {
 
     // Started here rather than in build_router so tests don't spawn them.
     CleanupService::spawn_upload_temp_sweeper(state.upload_dir.clone(), get_upload_temp_ttl());
+    FinishService::spawn_worker(state.clone());
     ThumbnailService::spawn_upgrade(state.db.clone(), state.upload_dir.clone());
     LocationService::spawn_backfill(state.db.clone());
     CaptureDateService::spawn_worker(state.db.clone(), state.dates.clone());

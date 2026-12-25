@@ -98,7 +98,7 @@ pub struct MediaService {}
 
 impl MediaService {
     pub async fn create_media(
-        pool: &sqlx::PgPool,
+        db: impl sqlx::PgExecutor<'_>,
         owner: &UserModel,
         filename: &str,
         filepath: &str,
@@ -117,10 +117,26 @@ impl MediaService {
             now,
             actor_id,
         )
-        .fetch_one(pool)
+        .fetch_one(db)
         .await?;
 
         Ok(media)
+    }
+
+    /// The user's media stored under `filename`, which is unique.
+    pub async fn find_by_filename(
+        pool: &sqlx::PgPool,
+        user_id: i32,
+        filename: &str,
+    ) -> Result<Option<MediaModel>, sqlx::Error> {
+        sqlx::query_as!(
+            MediaModel,
+            r#"select * from media where user_id = $1 and filename = $2 and deleted_at is null"#,
+            user_id,
+            filename
+        )
+        .fetch_optional(pool)
+        .await
     }
 
     /// Applies defaults and bounds to a page request: returns `(limit, offset)`.

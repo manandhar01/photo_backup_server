@@ -28,6 +28,7 @@ struct TestApp {
     router: Router,
     upload_dir: TempDir,
     db: PgPool,
+    state: Arc<AppState>,
 }
 
 struct TestResponse {
@@ -79,17 +80,19 @@ fn build_test_app(
         backup: backup.map(|make| make(upload_dir.path())),
         playback: Default::default(),
         dates: Default::default(),
+        uploads: Default::default(),
         // Accounts named "admin" (admin@example.com) are admins in tests.
         admin_emails: vec!["admin@example.com".into()],
     });
 
-    let router =
-        build_router(state).layer(MockConnectInfo(SocketAddr::from(([127, 0, 0, 1], 4000))));
+    let router = build_router(state.clone())
+        .layer(MockConnectInfo(SocketAddr::from(([127, 0, 0, 1], 4000))));
 
     TestApp {
         router,
         upload_dir,
         db: pool,
+        state,
     }
 }
 
@@ -5476,4 +5479,349 @@ async fn re_reading_dates_never_drops_a_known_one(pool: PgPool) {
         .clone();
     assert_eq!(meta["taken_at_local"], "2019-06-15T08:00:00");
     assert_eq!(meta["taken_at_source"], "exif");
+}
+
+// ---------------------------------------------------------------- finishing uploads
+
+/// `temp/` of the only user with a folder.
+fn temp_dir(app: &TestApp) -> std::path::PathBuf {
+    let user = std::fs::read_dir(app.upload_dir.path())
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap();
+    user.path().join("temp")
+}
+
+/// Makes every new row of `table` fail, as a broken database would.
+async fn break_inserts(pool: &PgPool, table: &str) {
+    let sql = format!("alter table {table} add constraint broken check (id < 0) not valid");
+    sqlx::query(sqlx::AssertSqlSafe(sql))
+        .execute(pool)
+        .await
+        .unwrap();
+}
+
+async fn mend_inserts(pool: &PgPool, table: &str) {
+    let sql = format!("alter table {table} drop constraint broken");
+    sqlx::query(sqlx::AssertSqlSafe(sql))
+        .execute(pool)
+        .await
+        .unwrap();
+}
+
+async fn count(pool: &PgPool, table: &str) -> i64 {
+    sqlx::query_scalar(sqlx::AssertSqlSafe(format!("select count(*) from {table}")))
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+impl TestApp {
+    /// Sends chunk `n` of `data` cut in two, with an upload id.
+    async fn half(&self, token: &str, id: &str, n: usize, data: &[u8]) -> TestResponse {
+        let (first, second) = data.split_at(data.len() / 2);
+        let chunk = if n == 0 { first } else { second };
+        self.upload_chunk_with_id(token, "x.png", Some(id), n, 2, chunk)
+            .await
+    }
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn same_name_without_an_upload_id_never_loses_a_photo(pool: PgPool) {
+    let app = test_app(pool.clone());
+    let (alice, _) = app.user("alice").await;
+    let mut ids = std::collections::HashSet::new();
+
+    for seed in [1, 2] {
+        let res = app
+            .upload_chunk(&alice, "IMG_1.png", 0, 1, &png_variant(seed))
+            .await;
+        ids.insert(res.json()["media_id"].as_i64().unwrap());
+    }
+    assert_eq!(ids.len(), 2, "one after the other");
+
+    for round in 0..10u8 {
+        let (a, b) = (png_variant(10 + round * 2), png_variant(11 + round * 2));
+        let (x, y) = tokio::join!(
+            app.upload_chunk(&alice, "IMG_1.png", 0, 1, &a),
+            app.upload_chunk(&alice, "IMG_1.png", 0, 1, &b),
+        );
+        for (res, sent) in [(x, &a), (y, &b)] {
+            let id = res.json()["media_id"].as_i64().expect("stored");
+            assert!(ids.insert(id), "round {round}: an answer for another photo");
+            let path: String = sqlx::query_scalar("select filepath from media where id = $1")
+                .bind(id as i32)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+            assert_eq!(&std::fs::read(path).unwrap(), sent, "round {round}");
+        }
+    }
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_failed_finish_keeps_the_chunks_and_a_retry_finishes(pool: PgPool) {
+    let app = test_app(pool.clone());
+    let (alice, _) = app.user("alice").await;
+    let png = png_bytes();
+
+    // The photo's row, and then its details: neither may be stored alone.
+    for (seed, table) in [(0, "media"), (1, "media_metadata")] {
+        let data = if seed == 0 {
+            png.clone()
+        } else {
+            png_variant(seed)
+        };
+        let before = count(&pool, "media").await;
+        break_inserts(&pool, table).await;
+        app.half(&alice, table, 0, &data).await;
+        let res = app.half(&alice, table, 1, &data).await;
+        assert_eq!(res.status, StatusCode::INTERNAL_SERVER_ERROR, "{table}");
+        assert_eq!(res.json()["media_id"], Value::Null);
+        assert_eq!(
+            count(&pool, "media").await,
+            before,
+            "{table}: half recorded"
+        );
+        mend_inserts(&pool, table).await;
+
+        // Like the web page: only the chunk that failed is sent again.
+        let res = app.half(&alice, table, 1, &data).await;
+        assert_eq!(res.status, StatusCode::OK);
+        assert!(res.json()["media_id"].is_i64(), "{table}: {:?}", res.json());
+        assert_eq!(count(&pool, "media_metadata").await, before + 1);
+    }
+    assert_eq!(stored_media_files(app.upload_dir.path()).len(), 2);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_leftover_from_a_stopped_server_does_not_block_a_retry(pool: PgPool) {
+    use crate::media::services::FileService;
+
+    let app = test_app(pool);
+    let (alice, _) = app.user("alice").await;
+    let png = png_bytes();
+    app.half(&alice, "phone-1", 0, &png).await;
+
+    // What an older version left when it was stopped while finishing.
+    let key = FileService::upload_session_key("x.png", 2, Some("phone-1"));
+    let old = temp_dir(&app).join(format!("{key}.assembling"));
+    std::fs::create_dir(&old).unwrap();
+    std::fs::write(old.join("chunk_0"), &png[..png.len() / 2]).unwrap();
+
+    app.half(&alice, "phone-1", 0, &png).await;
+    let res = app.half(&alice, "phone-1", 1, &png).await;
+    assert!(res.json()["media_id"].is_i64(), "{:?}", res.json());
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_finish_goes_on_when_the_phone_disconnects(pool: PgPool) {
+    let app = Arc::new(test_app(pool.clone()));
+    let (alice, _) = app.user("alice").await;
+    let png = png_bytes();
+    app.half(&alice, "phone-1", 0, &png).await;
+
+    // Holds the finish at its first new row.
+    let mut hold = pool.begin().await.unwrap();
+    sqlx::query("lock table media in share row exclusive mode")
+        .execute(&mut *hold)
+        .await
+        .unwrap();
+    let request = {
+        let (app, alice, png) = (app.clone(), alice.clone(), png.clone());
+        tokio::spawn(async move { app.half(&alice, "phone-1", 1, &png).await })
+    };
+    // Its file is in place, so only the row is missing.
+    while stored_media_files(app.upload_dir.path()).is_empty() {
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    request.abort();
+    let _ = request.await;
+    hold.rollback().await.unwrap();
+
+    for _ in 0..500 {
+        if count(&pool, "media").await == 1 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    assert_eq!(count(&pool, "media").await, 1);
+    let res = app.half(&alice, "phone-1", 1, &png).await;
+    assert!(res.json()["media_id"].is_i64(), "{:?}", res.json());
+    assert_eq!(count(&pool, "media").await, 1);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_lost_answer_is_given_again_only_while_the_photo_is_safe(pool: PgPool) {
+    let app = test_app(pool.clone());
+    let (alice, _) = app.user("alice").await;
+    let png = png_bytes();
+    let send_all = async || {
+        app.half(&alice, "phone-1", 0, &png).await;
+        app.half(&alice, "phone-1", 1, &png).await.json()
+    };
+
+    let first = send_all().await;
+    let id = first["media_id"].as_i64().unwrap();
+    // The answer was lost: the last chunk alone gets it again.
+    let again = app.half(&alice, "phone-1", 1, &png).await.json();
+    assert_eq!(again["media_id"].as_i64(), Some(id));
+    assert_eq!(again["file_id"], first["file_id"]);
+    // The same id with other bytes is another file.
+    let other = app.half(&alice, "phone-1", 1, &png_variant(7)).await;
+    assert_eq!(other.json()["media_id"], Value::Null);
+
+    // In the trash: no answer for the chunk alone; sent whole, it is restored.
+    let uri = format!("/media/{id}");
+    app.status(Method::DELETE, &uri, &alice).await;
+    let res = app.half(&alice, "phone-1", 1, &png).await.json();
+    assert_eq!(res["media_id"], Value::Null, "trashed");
+    let res = send_all().await;
+    assert_eq!(res["media_id"].as_i64(), Some(id));
+    assert_eq!(res["restored"], true);
+
+    // Damaged: the same, and it is repaired.
+    let path: String = sqlx::query_scalar("select filepath from media where id = $1")
+        .bind(id as i32)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let mut damaged = png.clone();
+    damaged[40] ^= 1;
+    std::fs::write(&path, damaged).unwrap();
+    let res = app.half(&alice, "phone-1", 1, &png).await.json();
+    assert_eq!(res["media_id"], Value::Null, "damaged");
+    let res = send_all().await;
+    assert_eq!(res["media_id"].as_i64(), Some(id));
+    assert_eq!(res["repaired"], true);
+    assert_eq!(std::fs::read(&path).unwrap(), png);
+
+    // Deleted for good: stored as a new photo.
+    app.status(Method::DELETE, &uri, &alice).await;
+    app.status(Method::DELETE, &format!("{uri}/permanent"), &alice)
+        .await;
+    let res = app.half(&alice, "phone-1", 1, &png).await.json();
+    assert_eq!(res["media_id"], Value::Null, "deleted for good");
+    let res = send_all().await;
+    assert!(res["media_id"].is_i64());
+    assert_ne!(res["media_id"].as_i64(), Some(id));
+    assert_eq!(res["duplicate"], false);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn the_same_photo_sent_many_times_at_once_is_stored_once(pool: PgPool) {
+    let app = test_app(pool.clone());
+    let (alice, _) = app.user("alice").await;
+    let png = png_bytes();
+    let send = |id: &'static str| app.upload_chunk_with_id(&alice, "x.png", Some(id), 0, 1, &png);
+
+    let (a, b, c, d) = tokio::join!(send("a"), send("a"), send("b"), send("c"));
+    let ids: std::collections::HashSet<_> = [a, b, c, d]
+        .iter()
+        .map(|r| r.json()["media_id"].as_i64().expect("stored"))
+        .collect();
+    assert_eq!(ids.len(), 1);
+    assert_eq!(count(&pool, "media").await, 1);
+    assert_eq!(stored_media_files(app.upload_dir.path()).len(), 1);
+}
+
+fn finish_folders(app: &TestApp) -> usize {
+    std::fs::read_dir(temp_dir(app))
+        .unwrap()
+        .filter(|e| {
+            let name = e.as_ref().unwrap().file_name();
+            name.to_string_lossy().contains(".finish-")
+        })
+        .count()
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn complete_uploads_are_kept_and_finished_in_the_background(pool: PgPool) {
+    use crate::media::services::{CleanupService, FinishService, UploadFinisher};
+    use std::time::Duration;
+
+    let app = test_app(pool.clone());
+    let (alice, _) = app.user("alice").await;
+    break_inserts(&pool, "media").await;
+    let res = app.upload_chunk(&alice, "a.png", 0, 1, &png_bytes()).await;
+    assert_eq!(res.status, StatusCode::INTERNAL_SERVER_ERROR);
+    // Another that lacks a chunk.
+    app.half(&alice, "phone-1", 0, &png_variant(1)).await;
+
+    // The sweep deletes only the one that can't be finished.
+    let swept = CleanupService::remove_stale_upload_temp(app.upload_dir.path(), Duration::ZERO)
+        .await
+        .unwrap();
+    assert_eq!(swept, 1);
+    assert_eq!(finish_folders(&app), 1);
+
+    // It has just failed, so it isn't tried at once, even though it would work now.
+    mend_inserts(&pool, "media").await;
+    let finish = async |state: &AppState| {
+        FinishService::finish_leftovers(state, Duration::ZERO)
+            .await
+            .unwrap()
+    };
+    assert_eq!(finish(&app.state).await, 0);
+
+    // After a restart it is.
+    let mut restarted = (*app.state).clone();
+    restarted.uploads = UploadFinisher::default();
+    assert_eq!(finish(&restarted).await, 1);
+    assert_eq!(app.list(&alice).await["pagination"]["total"], 1);
+    assert_eq!(finish_folders(&app), 0);
+    assert_eq!(finish(&restarted).await, 0);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn stopping_after_the_rows_are_written_makes_no_second_copy(pool: PgPool) {
+    use crate::media::services::FinishService;
+
+    let app = test_app(pool.clone());
+    let (alice, _) = app.user("alice").await;
+    let png = png_bytes();
+    let res = app.upload_chunk(&alice, "a.png", 0, 1, &png).await.json();
+
+    // The folder as it was before its chunks were deleted.
+    let dir = temp_dir(&app).join("0123.finish-4567");
+    std::fs::create_dir(&dir).unwrap();
+    std::fs::write(dir.join("chunk_0"), &png).unwrap();
+    let note = json!({
+        "original_file_name": "a.png", "total_chunks": 1, "last_modified": null,
+        "has_upload_id": false, "stored_name": res["file_id"],
+    });
+    std::fs::write(dir.join("note.json"), note.to_string()).unwrap();
+    // And one stopped while they were being deleted.
+    let half_gone = temp_dir(&app).join("0123.finish-89ab");
+    std::fs::create_dir(&half_gone).unwrap();
+    std::fs::write(half_gone.join("chunk_0"), &png).unwrap();
+
+    let finished = FinishService::finish_leftovers(&app.state, std::time::Duration::ZERO)
+        .await
+        .unwrap();
+    assert_eq!(finished, 1);
+    assert!(!dir.exists());
+    assert_eq!(count(&pool, "media").await, 1);
+    assert_eq!(stored_media_files(app.upload_dir.path()).len(), 1);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_finished_retry_clears_the_failed_try(pool: PgPool) {
+    let app = test_app(pool.clone());
+    let (alice, _) = app.user("alice").await;
+    let png = png_bytes();
+    break_inserts(&pool, "media").await;
+    app.half(&alice, "phone-1", 0, &png).await;
+    app.half(&alice, "phone-1", 1, &png).await;
+    assert_eq!(finish_folders(&app), 1);
+    mend_inserts(&pool, "media").await;
+
+    // The phone sends the whole file again.
+    app.half(&alice, "phone-1", 0, &png).await;
+    let res = app.half(&alice, "phone-1", 1, &png).await.json();
+    assert!(res["media_id"].is_i64());
+    // Left behind, it would bring the photo back after it is deleted.
+    assert_eq!(finish_folders(&app), 0);
+    assert_eq!(count(&pool, "media").await, 1);
 }

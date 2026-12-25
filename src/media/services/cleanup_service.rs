@@ -4,6 +4,8 @@ use std::{
 };
 use tokio::fs;
 
+use crate::media::services::FinishService;
+
 /// How often the background sweep runs.
 const SWEEP_INTERVAL: Duration = Duration::from_secs(60 * 60);
 
@@ -32,7 +34,8 @@ impl CleanupService {
     ///
     /// Each in-progress upload is a directory of chunks; writing a chunk updates
     /// the directory's mtime, so only uploads that stopped receiving chunks are
-    /// removed. Returns how many entries were removed.
+    /// removed. One with every chunk is kept: FinishService finishes it.
+    /// Returns how many entries were removed.
     pub async fn remove_stale_upload_temp(
         upload_dir: &Path,
         max_age: Duration,
@@ -65,7 +68,7 @@ impl CleanupService {
                     .and_then(|m| SystemTime::now().duration_since(m).ok())
                     .unwrap_or_default();
 
-                if age < max_age {
+                if age < max_age || (metadata.is_dir() && FinishService::is_complete(&path).await) {
                     continue;
                 }
 

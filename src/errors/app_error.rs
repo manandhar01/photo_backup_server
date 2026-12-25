@@ -2,7 +2,7 @@ use axum::response::{IntoResponse, Response};
 
 use crate::errors::error_response_dto::ErrorResponseDto;
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub enum AppError {
     BadRequest(String),
     Unauthorized(String),

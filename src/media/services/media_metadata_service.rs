@@ -8,7 +8,7 @@ pub struct MediaMetadataService {}
 
 impl MediaMetadataService {
     pub async fn create_metadata(
-        pool: &PgPool,
+        db: impl sqlx::PgExecutor<'_>,
         media: &MediaModel,
         metadata: &MediaMetadataModel,
     ) -> Result<MediaMetadataModel, sqlx::Error> {
@@ -57,7 +57,7 @@ impl MediaMetadataService {
             metadata.lens_model,
             &metadata.subtypes,
         )
-        .fetch_one(pool)
+        .fetch_one(db)
         .await?;
 
         Ok(row)
