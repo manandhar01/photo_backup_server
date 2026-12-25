@@ -1,5 +1,5 @@
 use chrono::Utc;
-use sqlx::PgPool;
+use sqlx::{PgExecutor, PgPool, PgTransaction};
 use std::path::{Path, PathBuf};
 
 use crate::auth::services::AuthService;
@@ -9,8 +9,23 @@ use crate::user::models::UserModel;
 pub struct UserService {}
 
 impl UserService {
+    /// Whether any account ever had a password, deleted ones included. The accounts the
+    /// migrations make have none. Others asking wait until this transaction ends, so of several
+    /// first registrations sent together only one finds no account yet.
+    pub async fn any_registered(tx: &mut PgTransaction<'_>) -> sqlx::Result<bool> {
+        // Any number will do, as long as nothing else locks it.
+        sqlx::query("select pg_advisory_xact_lock(7236501)")
+            .execute(&mut **tx)
+            .await?;
+        sqlx::query_scalar!(
+            r#"select exists(select 1 from users where password is not null) as "any!""#
+        )
+        .fetch_one(&mut **tx)
+        .await
+    }
+
     pub async fn create_user(
-        pool: &sqlx::PgPool,
+        db: impl PgExecutor<'_>,
         email: &str,
         username: &str,
         password: &str,
@@ -27,7 +42,7 @@ impl UserService {
             now,
             actor_id,
         )
-        .fetch_one(pool)
+        .fetch_one(db)
         .await?;
 
         Ok(user)

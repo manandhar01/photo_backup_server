@@ -84,6 +84,7 @@ fn build_test_app(
         // Accounts named "admin" (admin@example.com) are admins in tests.
         admin_emails: vec!["admin@example.com".into()],
         trusted_proxies: Vec::new(),
+        allow_registration: true,
         attempts: Default::default(),
     });
 
@@ -156,10 +157,18 @@ impl TestApp {
         .await
     }
 
-    /// The access token of the "admin" account (an admin in tests),
-    /// registering it on first use.
+    /// The access token of the "admin" account (an admin in tests), made on first use. Its
+    /// address can't be registered once there are other accounts, so it gets it afterwards.
     async fn admin(&self) -> String {
-        let _ = self.register("admin", "correct horse").await;
+        let _ = self.register("admin-to-be", "correct horse").await;
+        sqlx::query(
+            "update users set email = 'admin@example.com', username = 'admin'
+             where username = 'admin-to-be'
+               and not exists (select 1 from users where username = 'admin')",
+        )
+        .execute(&self.state.db)
+        .await
+        .unwrap();
         let res = self
             .request(
                 Method::POST,
@@ -6406,4 +6415,101 @@ async fn only_a_trusted_proxy_says_who_the_visitor_is(pool: PgPool) {
             .await
             .unwrap();
     assert_eq!(recorded, 30);
+}
+
+// ---------------------------------------------------------------- who may register
+
+/// A server as it comes: registration closed, and `admin@example.com` an admin address.
+fn closed_app(pool: PgPool) -> TestApp {
+    let mut app = test_app(pool);
+    let mut state = (*app.state).clone();
+    state.allow_registration = false;
+    app.state = Arc::new(state);
+    app.router = build_router(app.state.clone())
+        .layer(MockConnectInfo(SocketAddr::from(([127, 0, 0, 1], 4000))));
+    app
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn registration_is_closed_after_the_first_account(pool: PgPool) {
+    let app = closed_app(pool.clone());
+    // The accounts the migrations made have no password, and don't count.
+    let res = app.register_as("First@example.com", "first").await;
+    assert_eq!(res.status, StatusCode::OK, "{:?}", res.json());
+
+    let users = count(&pool, "users").await;
+    // The last one is taken: the answer doesn't tell.
+    for email in [
+        "second@example.com",
+        "admin@example.com",
+        "first@example.com",
+    ] {
+        let res = app.register_as(email, "second").await;
+        assert_eq!(res.status, StatusCode::FORBIDDEN, "{email}");
+        let body = res.json();
+        assert_eq!(body["status"], 403);
+        assert_eq!(body["message"], "Registration is closed on this server");
+    }
+    assert_eq!(count(&pool, "users").await, users);
+    assert_eq!(app.login_status("first@example.com").await, StatusCode::OK);
+
+    // Deleting that account doesn't open it again.
+    sqlx::query("update users set deleted_at = now() where username = 'first'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let res = app.register_as("second@example.com", "second").await;
+    assert_eq!(res.status, StatusCode::FORBIDDEN);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn an_admin_address_can_only_be_the_first_account(pool: PgPool) {
+    // Even where anyone may register.
+    let app = test_app(pool);
+    app.user("someone").await;
+    for email in ["admin@example.com", " ADMIN@example.com "] {
+        let res = app.register_as(email, "me").await;
+        assert_eq!(res.status, StatusCode::FORBIDDEN, "{email}");
+        assert_eq!(
+            res.json()["message"],
+            "This email can't be registered on this server"
+        );
+    }
+    app.user("someone-else").await;
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn the_first_account_can_be_the_admin(pool: PgPool) {
+    let app = closed_app(pool);
+    let res = app.register_as("admin@example.com", "me").await;
+    assert_eq!(res.status, StatusCode::OK);
+    let token = app.admin().await;
+    let res = app
+        .request(Method::GET, "/admin/backups", Some(&token), None, &[])
+        .await;
+    assert_eq!(res.status, StatusCode::OK);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn only_one_of_many_first_registrations_wins(pool: PgPool) {
+    let app = Arc::new(closed_app(pool));
+    let tries: Vec<_> = (0..12)
+        .map(|n| {
+            let app = app.clone();
+            tokio::spawn(async move {
+                let name = format!("user{n}");
+                app.register_as(&format!("{name}@example.com"), &name)
+                    .await
+                    .status
+            })
+        })
+        .collect();
+    let mut made = 0;
+    for status in tries {
+        match status.await.unwrap() {
+            StatusCode::OK => made += 1,
+            status => assert_eq!(status, StatusCode::FORBIDDEN),
+        }
+    }
+    assert_eq!(made, 1);
 }

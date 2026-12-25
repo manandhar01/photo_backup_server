@@ -152,6 +152,12 @@ pub fn get_admin_emails() -> Vec<String> {
         .collect()
 }
 
+/// Whether anyone may make an account. Only `ALLOW_REGISTRATION=true` opens it, so a mistake
+/// leaves it closed.
+pub fn get_allow_registration() -> bool {
+    env::var("ALLOW_REGISTRATION").is_ok_and(|v| v.trim().eq_ignore_ascii_case("true"))
+}
+
 /// The reverse proxies whose `X-Forwarded-For` is believed, from the comma-separated
 /// `TRUSTED_PROXIES`. An entry that isn't an address is an error: ignoring it would quietly make
 /// everyone behind that proxy share one limit.

@@ -67,8 +67,27 @@ pub async fn register(
 
     let hashed_password = PasswordService::hash(&payload.password).await?;
 
+    let mut tx = state.db.begin().await.map_err(AppError::unavailable)?;
+    // The first account may always be made, or nobody could get in.
+    if UserService::any_registered(&mut tx)
+        .await
+        .map_err(AppError::unavailable)?
+    {
+        if !state.allow_registration {
+            return Err(AppError::Forbidden(
+                "Registration is closed on this server".into(),
+            ));
+        }
+        // Nothing proves that an email is the visitor's own, and this one gives admin rights.
+        if state.is_admin_email(payload.email.trim()) {
+            return Err(AppError::Forbidden(
+                "This email can't be registered on this server".into(),
+            ));
+        }
+    }
+
     let user = UserService::create_user(
-        &state.db,
+        &mut *tx,
         payload.email.trim(),
         payload.username.trim(),
         &hashed_password,
@@ -78,6 +97,7 @@ pub async fn register(
         AppError::Conflict(_) => AppError::Conflict("Email or username already in use".into()),
         other => other,
     })?;
+    tx.commit().await.map_err(AppError::unavailable)?;
 
     Ok(Json(user.into()))
 }
