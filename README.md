@@ -43,7 +43,7 @@ downloads, media metadata, thumbnails, and video streaming over a JSON API.
 ## Stack
 
 Rust · [Axum](https://github.com/tokio-rs/axum) · Tokio · [SQLx](https://github.com/launchbadge/sqlx) ·
-PostgreSQL · jsonwebtoken · ffmpeg
+PostgreSQL · jsonwebtoken · ffmpeg · [mainstay](https://github.com/manandhar01/mainstay)
 
 ## API
 
@@ -56,7 +56,9 @@ PostgreSQL · jsonwebtoken · ffmpeg
 | `POST` | `/auth/logout` | End the sign-in of the refresh token sent as the bearer token (`204`) |
 | `GET` | `/auth/verify` | Check an access token |
 | `GET` | `/user/self` | Current user, with `is_admin` (whether the account is listed in `ADMIN_EMAILS`) |
-| `POST` | `/media` | Upload a chunk (multipart: `fileName`, `chunkNumber`, `totalChunks`, `chunk`, optional `uploadId`) |
+| `GET` | `/user/id/{id}`, `/user/uuid/{uuid}` | The caller's own account; `404` for any other |
+| `DELETE` | `/user/id/{id}` | Delete the caller's own account; `404` for any other. It can't be used any more, but its photos stay on the server |
+| `POST` | `/media` | Upload a chunk (multipart: `fileName`, `chunkNumber`, `totalChunks`, `chunk`, optional `uploadId` and `lastModified`, the file's date in milliseconds) |
 | `POST` | `/media/list` | List media with pagination. Live Photo clips are left out; their still has `live_video_id` |
 | `POST` | `/media/timeline` | The library's months, for jumping to a date: `{"sort"?, "favorites"?, "tz"?}` returns `{"months": [{"year", "month", "count", "offset"}]}` |
 | `POST` | `/media/places` | Every located item, newest first, for a map: `{"favorites"?, "media_type"?, "q"?}` returns `{"points": [{"id", "lat", "lng"}]}` |
@@ -66,6 +68,7 @@ PostgreSQL · jsonwebtoken · ffmpeg
 | `POST` | `/media/zip` | Prepare a zip download: `{"media_ids": [...]}` (≤ 10,000; trashed items allowed) or `{"album_id"}`, optional `"name"`; returns `201` with `{"token", "filename", "count"}` |
 | `GET` | `/media/zip/{token}` | Download the prepared zip (valid 15 minutes, for the same user) |
 | `POST` | `/media/check-hashes` | Which files are already backed up: `{"hashes": [sha256…]}` (≤ 500, lowercase hex) returns `{"existing": [{"hash", "media_id"}]}`. With `"include_removed": true` it also returns `"removed": [sha256…]`: files the user put in the trash or deleted for good and has no live copy of, so phones don't back them up again |
+| `POST` | `/media/device-details` | What the phone's library knows about backed-up items: `{"items": [{"media_id", "taken_at"?, "subtypes"?, "favorite"?}]}` (≤ 500; `taken_at` in milliseconds) returns `{"updated": n}` |
 | `GET` | `/media/{id}` | Media details and metadata, including `live_video_id` for a Live Photo |
 | `DELETE` | `/media/{id}` | Move media to the trash (`204`). Files are kept until it is deleted for good |
 | `POST` | `/media/{id}/favorite` | Mark as a favourite (`204`, idempotent) |
@@ -153,8 +156,9 @@ These routes, and every route that needs an access token, answer `401` only for 
 or a deleted account. When the server can't reach its database they answer `503`: clients should keep
 their tokens and try again later.
 
-All `/media`, `/albums`, `/storage` and `/user` routes need an access token. Media routes only return the caller's own
-media; anything else is `404`. `/media/list` takes `limit` (1–100, default 20), `offset` and `sort`:
+All `/media`, `/albums`, `/devices`, `/admin`, `/storage` and `/user` routes need an access token.
+Media routes only return the caller's own media; anything else is `404`. `/media/list` takes `limit`
+(1–100, default 20), `offset` and `sort`:
 `"taken"` (default, newest capture date first, using upload time when a file has no date) or
 `"uploaded"` (newest uploads first), and `"favorites": true` to list only favourites,
 `"media_type": "photo"` or `"video"` to list only one kind, and `"q"` (up to 100 characters) to
@@ -236,7 +240,8 @@ A scan checks every user's stored originals (live and trashed), one file at a ti
 Only the latest completed scan's problems are kept, and each user sees only their own. Files
 reported missing or corrupted are left out of `/media/check-hashes`, so a client's next bulk
 upload sends them again and repairs them. Nothing is ever deleted by a scan: orphans are only
-reported. A scan stopped by a server restart is recorded as failed and runs again on schedule.
+reported. A scan cut off by the server stopping is recorded as failed; scheduled ones run again at
+the next start.
 
 ### Backups
 
