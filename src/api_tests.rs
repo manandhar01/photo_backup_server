@@ -5892,3 +5892,35 @@ async fn photos_with_long_names_in_any_script_are_stored(pool: PgPool) {
         .await;
     assert!(detail.json().to_string().contains(&name));
 }
+
+// ---------------------------------------------------------------- migrations
+
+#[sqlx::test(migrations = false)]
+async fn the_server_creates_and_updates_its_tables(pool: PgPool) {
+    use crate::app::migrate;
+
+    // An empty database, and then one that is up to date.
+    migrate(&pool).await.unwrap();
+    migrate(&pool).await.unwrap();
+    let files = std::fs::read_dir("migrations").unwrap();
+    let ups = files
+        .filter(|f| {
+            let name = f.as_ref().unwrap().file_name();
+            name.to_string_lossy().ends_with(".up.sql")
+        })
+        .count();
+    assert_eq!(count(&pool, "_sqlx_migrations").await, ups as i64);
+    let (alice, _) = test_app(pool.clone()).user("alice").await;
+    assert!(!alice.is_empty());
+
+    // A newer server has been here: this one doesn't know what it changed.
+    sqlx::query(
+        "insert into _sqlx_migrations (version, description, success, checksum, execution_time)
+         values (99990101000000, 'from the future', true, '', 0)",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let error = migrate(&pool).await.unwrap_err().to_string();
+    assert!(error.contains("99990101000000"), "{error}");
+}
