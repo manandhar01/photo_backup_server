@@ -186,7 +186,8 @@ Each backup:
 
 1. Saves a copy of the database with `pg_dump` (so `pg_dump` must be installed, at least as new
    as the PostgreSQL server) to `db/photo_backup-<time>.dump`, keeping the newest
-   `BACKUP_KEEP_DUMPS`.
+   `BACKUP_KEEP_DUMPS`. `pg_dump` gets the database password through its environment, not its
+   arguments, so other users of the machine can't see it.
 2. Copies new and changed files from `UPLOAD_DIR` to `files/`. Uploads in progress are skipped.
    Only changes are copied, so backups after the first are quick.
 3. Moves files that are no longer in `UPLOAD_DIR` (deleted for good) to `removed/<date>/`, where
@@ -202,10 +203,15 @@ and flag it as overdue when none has succeeded for twice the interval.
 **Restoring** (also written to `RESTORE.txt` in every backup):
 
 ```bash
-createdb photo_backup                    # an empty database
-pg_restore --no-owner --dbname "$DATABASE_URL" BACKUP_DIR/db/photo_backup-<time>.dump
-rsync -a BACKUP_DIR/files/ UPLOAD_DIR/   # the same UPLOAD_DIR as before
+createdb -h HOST -p PORT -U USER photo_backup    # an empty database
+pg_restore --no-owner -h HOST -p PORT -U USER -d photo_backup BACKUP_DIR/db/photo_backup-<time>.dump
+rsync -a BACKUP_DIR/files/ UPLOAD_DIR/           # the same UPLOAD_DIR as before
 ```
+
+`HOST`, `PORT`, `USER` and the database name are those in `DATABASE_URL`. Both PostgreSQL commands
+ask for the password if one is needed. Don't pass them `DATABASE_URL` itself: they refuse some
+addresses the server accepts (such as one ending in `?schema=public`), and other users of the
+machine could read the password in it.
 
 Then start the server and run **Check now** on the Storage page to confirm every file is back
 and matches its checksum. When restoring onto an older PostgreSQL than the one backed up,
