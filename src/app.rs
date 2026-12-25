@@ -1,18 +1,26 @@
 use axum::{
-    http::{header, HeaderValue, Method},
+    http::{header, HeaderMap, HeaderValue, Method},
     Router,
 };
 use sqlx::{postgres::PgPoolOptions, PgPool};
-use std::{path::PathBuf, sync::Arc, time::Duration};
+use std::{
+    net::{IpAddr, SocketAddr},
+    path::PathBuf,
+    sync::Arc,
+    time::Duration,
+};
 use tower_http::cors::CorsLayer;
 
 use crate::album::routes::album_routes;
-use crate::auth::{routes::auth_routes, services::RefreshTokenService};
+use crate::auth::{
+    routes::auth_routes,
+    services::{AttemptLimits, RefreshTokenService},
+};
 use crate::backup::services::{BackupConfig, BackupService};
 use crate::config::{
     get_admin_emails, get_backup_config, get_frontend_origins, get_integrity_scan_interval,
-    get_min_free_bytes, get_trash_retention_days, get_upload_dir, get_upload_temp_ttl,
-    get_video_conversion_enabled,
+    get_min_free_bytes, get_trash_retention_days, get_trusted_proxies, get_upload_dir,
+    get_upload_temp_ttl, get_video_conversion_enabled,
 };
 use crate::device::routes::device_routes;
 use crate::errors::app_error::AppError;
@@ -45,9 +53,19 @@ pub struct AppState {
     pub uploads: UploadFinisher,
     /// Lowercase emails of admin accounts (ADMIN_EMAILS).
     pub admin_emails: Vec<String>,
+    /// Reverse proxies whose `X-Forwarded-For` is believed (TRUSTED_PROXIES).
+    pub trusted_proxies: Vec<IpAddr>,
+    /// Attempts to sign in and to register.
+    pub attempts: Arc<AttemptLimits>,
 }
 
 impl AppState {
+    /// The address a request comes from: the visitor's, not that of a trusted proxy.
+    pub fn client_ip(&self, headers: &HeaderMap, peer: SocketAddr) -> IpAddr {
+        mainstay::client_ip::resolve(headers, Some(peer.ip()), &self.trusted_proxies)
+            .unwrap_or(peer.ip())
+    }
+
     pub fn is_admin(&self, user: &UserModel) -> bool {
         // ASCII only: other letters can lower-case to these, and would let someone else in.
         self.admin_emails.contains(&user.email.to_ascii_lowercase())
@@ -70,6 +88,13 @@ pub async fn migrate(pool: &sqlx::PgPool) -> Result<(), sqlx::migrate::MigrateEr
 }
 
 pub async fn create_app() -> Router {
+    let trusted_proxies = match get_trusted_proxies() {
+        Ok(proxies) => proxies,
+        Err(e) => {
+            tracing::error!("The server didn't start: {e}");
+            std::process::exit(1)
+        }
+    };
     let database_url = std::env::var("DATABASE_URL").expect("DATABASE_URL must be set");
     let pool = match PgPoolOptions::new()
         .max_connections(10)
@@ -104,6 +129,8 @@ pub async fn create_app() -> Router {
         dates: DateQueue::default(),
         uploads: UploadFinisher::default(),
         admin_emails: get_admin_emails(),
+        trusted_proxies,
+        attempts: Default::default(),
     });
     if state.admin_emails.is_empty() {
         tracing::info!("ADMIN_EMAILS is not set: nobody can see the family backup overview");

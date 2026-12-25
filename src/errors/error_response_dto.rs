@@ -53,6 +53,16 @@ impl From<AppError> for ErrorResponseDto {
             AppError::InsufficientStorage(message) => {
                 ErrorResponseDto::new(StatusCode::INSUFFICIENT_STORAGE, message)
             }
+            AppError::TooManyRequests(wait) => {
+                let wait = match wait.as_secs().div_ceil(60) {
+                    0 | 1 => "1 minute".to_string(),
+                    minutes => format!("{minutes} minutes"),
+                };
+                ErrorResponseDto::new(
+                    StatusCode::TOO_MANY_REQUESTS,
+                    format!("Too many attempts. Try again in {wait}"),
+                )
+            }
             AppError::ServiceUnavailable(message) => {
                 ErrorResponseDto::new(StatusCode::SERVICE_UNAVAILABLE, message)
             }
