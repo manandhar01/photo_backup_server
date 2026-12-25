@@ -53,6 +53,9 @@ impl From<AppError> for ErrorResponseDto {
             AppError::InsufficientStorage(message) => {
                 ErrorResponseDto::new(StatusCode::INSUFFICIENT_STORAGE, message)
             }
+            AppError::ServiceUnavailable(message) => {
+                ErrorResponseDto::new(StatusCode::SERVICE_UNAVAILABLE, message)
+            }
             AppError::InternalServerError(message) => {
                 ErrorResponseDto::new(StatusCode::INTERNAL_SERVER_ERROR, message)
             }

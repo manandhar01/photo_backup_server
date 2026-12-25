@@ -7,7 +7,7 @@ use std::{path::PathBuf, sync::Arc, time::Duration};
 use tower_http::cors::CorsLayer;
 
 use crate::album::routes::album_routes;
-use crate::auth::routes::auth_routes;
+use crate::auth::{routes::auth_routes, services::RefreshTokenService};
 use crate::backup::services::{BackupConfig, BackupService};
 use crate::config::{
     get_admin_emails, get_backup_config, get_frontend_origins, get_integrity_scan_interval,
@@ -72,6 +72,8 @@ pub async fn create_app() -> Router {
     let database_url = std::env::var("DATABASE_URL").expect("DATABASE_URL must be set");
     let pool = match PgPoolOptions::new()
         .max_connections(10)
+        // The default, 30 s, is as long as the phone app waits: it would never get the answer.
+        .acquire_timeout(std::time::Duration::from_secs(10))
         .connect(&database_url)
         .await
     {
@@ -120,6 +122,7 @@ pub async fn create_app() -> Router {
     }
 
     // Started here rather than in build_router so tests don't spawn them.
+    RefreshTokenService::spawn_cleanup(state.db.clone());
     CleanupService::spawn_upload_temp_sweeper(state.upload_dir.clone(), get_upload_temp_ttl());
     FinishService::spawn_worker(state.clone());
     ThumbnailService::spawn_upgrade(state.db.clone(), state.upload_dir.clone());

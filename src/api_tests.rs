@@ -401,46 +401,201 @@ async fn wrong_password_is_unauthorized(pool: PgPool) {
     assert_eq!(res.status, StatusCode::UNAUTHORIZED);
 }
 
+impl TestApp {
+    async fn refresh(&self, token: &str) -> TestResponse {
+        self.request(Method::POST, "/auth/refresh-tokens", Some(token), None, &[])
+            .await
+    }
+
+    /// Refreshes and returns the new refresh token.
+    async fn next_token(&self, token: &str) -> String {
+        let res = self.refresh(token).await;
+        assert_eq!(res.status, StatusCode::OK, "{:?}", res.json());
+        res.json()["refresh_token"].as_str().unwrap().to_string()
+    }
+
+    async fn is_refused(&self, token: &str) -> bool {
+        self.refresh(token).await.status == StatusCode::UNAUTHORIZED
+    }
+
+    async fn logout(&self, token: &str) {
+        let res = self
+            .request(Method::POST, "/auth/logout", Some(token), None, &[])
+            .await;
+        assert_eq!(res.status, StatusCode::NO_CONTENT);
+    }
+}
+
 #[sqlx::test(migrations = "./migrations")]
-async fn refresh_token_rotates_and_cannot_be_reused(pool: PgPool) {
+async fn a_refresh_token_works_until_its_replacement_is_used(pool: PgPool) {
     let app = test_app(pool);
-    let (_, refresh) = app.user("alice").await;
+    let (_, first) = app.user("alice").await;
 
-    let first = app
-        .request(
-            Method::POST,
-            "/auth/refresh-tokens",
-            Some(&refresh),
-            None,
-            &[],
-        )
-        .await;
-    assert_eq!(first.status, StatusCode::OK, "{:?}", first.json());
-    let new_refresh = first.json()["refresh_token"].as_str().unwrap().to_string();
-    assert_ne!(new_refresh, refresh);
+    // The answer got lost, twice: the phone still has the old token.
+    let lost = app.next_token(&first).await;
+    app.next_token(&first).await;
+    let second = app.next_token(&first).await;
+    assert!(second != first && second != lost);
 
-    let reused = app
-        .request(
-            Method::POST,
-            "/auth/refresh-tokens",
-            Some(&refresh),
-            None,
-            &[],
-        )
-        .await;
-    assert_eq!(reused.status, StatusCode::UNAUTHORIZED);
+    // Using the replacement ends the one before it, and only that.
+    let third = app.next_token(&second).await;
+    assert!(app.is_refused(&first).await);
+    let third_again = app.next_token(&second).await;
+    app.next_token(&third).await;
+    assert!(app.is_refused(&second).await);
+    app.next_token(&third_again).await;
+}
 
-    // The rotated token still works.
-    let next = app
-        .request(
-            Method::POST,
-            "/auth/refresh-tokens",
-            Some(&new_refresh),
-            None,
-            &[],
-        )
+#[sqlx::test(migrations = "./migrations")]
+async fn refreshing_twice_at_the_same_moment_signs_nobody_out(pool: PgPool) {
+    let app = test_app(pool);
+    let (_, mut token) = app.user("alice").await;
+
+    // The phone app and its background task; either may save its answer last.
+    for round in 0..10 {
+        let (app_answer, task_answer) =
+            tokio::join!(app.next_token(&token), app.next_token(&token));
+        let (app_next, task_next) =
+            tokio::join!(app.next_token(&app_answer), app.next_token(&task_answer));
+        token = if round % 2 == 0 { app_next } else { task_next };
+    }
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn logout_ends_the_whole_sign_in_and_no_other(pool: PgPool) {
+    let app = test_app(pool);
+    let (_, first) = app.user("alice").await;
+    let credentials = json!({"email": "alice@example.com", "password": "correct horse"});
+    let res = app
+        .request(Method::POST, "/auth/login", None, Some(credentials), &[])
         .await;
-    assert_eq!(next.status, StatusCode::OK, "{:?}", next.json());
+    let other_device = res.json()["refresh_token"].as_str().unwrap().to_string();
+
+    // Two lines from one sign-in.
+    let (one, two) = (app.next_token(&first).await, app.next_token(&first).await);
+    let one_next = app.next_token(&one).await;
+    let two_next = app.next_token(&two).await;
+
+    app.logout(&one_next).await;
+    for token in [&first, &one, &one_next, &two, &two_next] {
+        assert!(app.is_refused(token).await);
+    }
+    app.next_token(&other_device).await;
+}
+
+/// A refresh token as versions before sign-in ids made them.
+fn old_refresh_token(user_id: i32, exp: i64) -> String {
+    let claims = json!({
+        "sub": user_id, "exp": exp, "refresh": true, "jti": uuid::Uuid::new_v4().to_string(),
+    });
+    let key = jsonwebtoken::EncodingKey::from_secret(b"test-secret").unwrap();
+    jsonwebtoken::encode(&jsonwebtoken::Header::default(), &claims, &key).unwrap()
+}
+
+async fn id_of(pool: &PgPool, username: &str) -> i32 {
+    sqlx::query_scalar("select id from users where username = $1")
+        .bind(username)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn tokens_from_before_sign_in_ids_keep_working(pool: PgPool) {
+    let app = test_app(pool.clone());
+    app.user("alice").await;
+    let alice = id_of(&pool, "alice").await;
+    let exp = chrono::Utc::now().timestamp() + 1000;
+
+    let old = old_refresh_token(alice, exp);
+    let lost = app.next_token(&old).await;
+    let new = app.next_token(&old).await;
+    let newer = app.next_token(&new).await;
+    assert!(app.is_refused(&old).await);
+    app.next_token(&newer).await;
+    app.logout(&newer).await;
+    for token in [&old, &lost, &new, &newer] {
+        assert!(app.is_refused(token).await);
+    }
+
+    // Logging out with one that was never exchanged.
+    let old = old_refresh_token(alice, exp);
+    app.logout(&old).await;
+    assert!(app.is_refused(&old).await);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_broken_database_is_not_a_bad_sign_in(pool: PgPool) {
+    let app = test_app(pool.clone());
+    let (access, refresh) = app.user("alice").await;
+    let credentials = json!({"email": "alice@example.com", "password": "correct horse"});
+    pool.close().await;
+
+    for (method, uri, token, body) in [
+        (Method::GET, "/auth/verify", Some(&access), None),
+        (Method::POST, "/auth/refresh-tokens", Some(&refresh), None),
+        (Method::POST, "/auth/logout", Some(&refresh), None),
+        (Method::POST, "/auth/login", None, Some(credentials)),
+    ] {
+        let res = app
+            .request(method, uri, token.map(|t| t.as_str()), body, &[])
+            .await;
+        assert_eq!(res.status, StatusCode::SERVICE_UNAVAILABLE, "{uri}");
+        assert_eq!(res.json()["status"], 503);
+        assert!(res.json()["message"].is_string());
+    }
+    // A bad token is still a bad token.
+    assert!(app.is_refused("rubbish").await);
+}
+
+#[sqlx::test(migrations = false)]
+async fn used_tokens_are_hashed_and_stay_refused(pool: PgPool) {
+    // Before the migration that hashes them.
+    let migrator = sqlx::migrate!();
+    migrator.run_to(20261214090000, &pool).await.unwrap();
+    sqlx::query("insert into users (email, username, password) values ('a@example.com', 'a', '')")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let user = id_of(&pool, "a").await;
+    let now = chrono::Utc::now().timestamp();
+    let (used, unused) = (
+        old_refresh_token(user, now + 1000),
+        old_refresh_token(user, now + 1001),
+    );
+    sqlx::query(
+        "insert into refresh_tokens (user_id, refresh_token, expires_at)
+         values ($1, $2, now() + interval '1 hour'), ($1, 'expired', now() - interval '3 days')",
+    )
+    .bind(user)
+    .bind(&used)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    migrator.run(&pool).await.unwrap();
+    let app = test_app(pool.clone());
+    assert!(app.is_refused(&used).await);
+    let new = app.next_token(&unused).await;
+    app.next_token(&new).await;
+    let stored: String =
+        sqlx::query_scalar("select string_agg(t::text, ' ') from refresh_tokens t")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert!(stored.contains(&sha256_hex(used.as_bytes())), "{stored}");
+    for token in [&used, &unused, &new] {
+        assert!(!stored.contains(token.as_str()), "{stored}");
+    }
+
+    // The clean-up removes only what has expired.
+    let before = count(&pool, "refresh_tokens").await;
+    let removed = crate::auth::services::RefreshTokenService::delete_expired(&pool)
+        .await
+        .unwrap();
+    assert_eq!(removed, 1);
+    assert_eq!(count(&pool, "refresh_tokens").await, before - 1);
+    assert!(app.is_refused(&used).await);
 }
 
 #[sqlx::test(migrations = "./migrations")]

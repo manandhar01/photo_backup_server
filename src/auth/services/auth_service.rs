@@ -1,7 +1,7 @@
 use chrono::{Duration, Utc};
 use jsonwebtoken::{decode, encode, DecodingKey, EncodingKey, Header, Validation};
 
-use crate::auth::dtos::ClaimsDto;
+use crate::auth::dtos::{ClaimsDto, ReplacedTokenDto};
 use crate::config::{get_access_token_expiry, get_jwt_secret, get_refresh_token_expiry};
 use crate::user::models::UserModel;
 
@@ -25,6 +25,8 @@ impl AuthService {
             exp: expiration,
             refresh: false,
             jti: uuid::Uuid::new_v4().to_string(),
+            sid: None,
+            replaces: None,
         };
 
         let secret = get_jwt_secret();
@@ -35,7 +37,11 @@ impl AuthService {
         )
     }
 
-    pub fn generate_refresh_token(id: i32) -> Result<String, jsonwebtoken::errors::Error> {
+    pub fn generate_refresh_token(
+        id: i32,
+        sign_in: String,
+        replaces: Option<ReplacedTokenDto>,
+    ) -> Result<String, jsonwebtoken::errors::Error> {
         let validity = get_refresh_token_expiry();
 
         let expiration = Utc::now()
@@ -48,6 +54,8 @@ impl AuthService {
             exp: expiration,
             refresh: true,
             jti: uuid::Uuid::new_v4().to_string(),
+            sid: Some(sign_in),
+            replaces,
         };
 
         let secret = get_jwt_secret();
