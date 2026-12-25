@@ -1,4 +1,4 @@
-use axum::{extract::State, Extension};
+use axum::{Extension, extract::State};
 use std::sync::Arc;
 use uuid::Uuid;
 

@@ -153,14 +153,14 @@ impl CaptureDateService {
             return Some(from_moment(at, DateSource::Video));
         }
 
-        if let Some(local) = Self::filename_date(clues.filename) {
-            if let Some(at) = in_zone(local).filter(plausible) {
-                return Some(CaptureDate {
-                    at,
-                    local,
-                    source: DateSource::Filename,
-                });
-            }
+        if let Some(local) = Self::filename_date(clues.filename)
+            && let Some(at) = in_zone(local).filter(plausible)
+        {
+            return Some(CaptureDate {
+                at,
+                local,
+                source: DateSource::Filename,
+            });
         }
 
         clues

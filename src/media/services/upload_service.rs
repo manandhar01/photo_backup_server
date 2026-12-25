@@ -1,5 +1,5 @@
 use axum::{
-    extract::{multipart::MultipartError, Multipart},
+    extract::{Multipart, multipart::MultipartError},
     http::StatusCode,
 };
 use tokio::fs;
@@ -76,10 +76,10 @@ impl UploadService {
 
         // A one-chunk upload being finished: join it. One already finished is simply stored
         // again, which finds, restores or repairs the photo.
-        if total == 1 {
-            if let Some(result) = earlier().await? {
-                return Ok(Json(Self::finished(number, result)));
-            }
+        if total == 1
+            && let Some(result) = earlier().await?
+        {
+            return Ok(Json(Self::finished(number, result)));
         }
 
         let dir = FinishService::receiving_dir(&temp_dir, &key, total);
@@ -101,12 +101,12 @@ impl UploadService {
             }
         }
 
-        if total > 1 {
-            if let Some(result) = earlier().await? {
-                // Only what was sent again.
-                let _ = fs::remove_dir_all(&dir).await;
-                return Ok(Json(Self::finished(number, result)));
-            }
+        if total > 1
+            && let Some(result) = earlier().await?
+        {
+            // Only what was sent again.
+            let _ = fs::remove_dir_all(&dir).await;
+            return Ok(Json(Self::finished(number, result)));
         }
 
         Ok(Json(UploadResponseDto {

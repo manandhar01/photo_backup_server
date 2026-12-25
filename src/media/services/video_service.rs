@@ -9,8 +9,8 @@ use crate::errors::app_error::AppError;
 use crate::media::{
     models::MediaMetadataModel,
     services::{
-        FileDates, LivePhotoService, LocationService, ThumbnailService,
-        QUICKTIME_CONTENT_IDENTIFIER,
+        FileDates, LivePhotoService, LocationService, QUICKTIME_CONTENT_IDENTIFIER,
+        ThumbnailService,
     },
 };
 use crate::utility::program;
@@ -50,10 +50,10 @@ impl VideoService {
     /// Fills in what the file says about itself and returns its date clues.
     pub fn extract_video_metadata(info: FfProbe, metadata: &mut MediaMetadataModel) -> FileDates {
         let mut dates = FileDates::default();
-        if let Some(duration_str) = &info.format.duration {
-            if let Ok(duration) = duration_str.parse::<f64>() {
-                metadata.duration = Some(duration);
-            }
+        if let Some(duration_str) = &info.format.duration
+            && let Ok(duration) = duration_str.parse::<f64>()
+        {
+            metadata.duration = Some(duration);
         }
 
         if let Some(tags) = &info.format.tags {
@@ -256,12 +256,11 @@ impl VideoService {
     fn parse_ffmpeg_rational(rate: &str) -> Option<f32> {
         let parts: Vec<&str> = rate.split('/').collect();
 
-        if parts.len() == 2 {
-            if let (Ok(n), Ok(d)) = (parts[0].parse::<f32>(), parts[1].parse::<f32>()) {
-                if d != 0.0 {
-                    return Some(n / d);
-                }
-            }
+        if parts.len() == 2
+            && let (Ok(n), Ok(d)) = (parts[0].parse::<f32>(), parts[1].parse::<f32>())
+            && d != 0.0
+        {
+            return Some(n / d);
         }
         None
     }

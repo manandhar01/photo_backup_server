@@ -32,8 +32,8 @@ use crate::media::{
     models::{MediaMetadataModel, MediaModel},
     services::{
         CaptureDateService, DeviceDetailsService, FileDates, FileService, LivePhotoService,
-        MediaMetadataService, MediaService, PhotoService, SimilarService, ThumbnailService,
-        TrashService, VideoService, THUMBNAIL_SIZE,
+        MediaMetadataService, MediaService, PhotoService, SimilarService, THUMBNAIL_SIZE,
+        ThumbnailService, TrashService, VideoService,
     },
 };
 use crate::storage::services::{DiskService, IntegrityService};
@@ -688,17 +688,16 @@ impl FinishService {
                 // Formats like HEIC get a browser-viewable copy now, so the
                 // first view doesn't wait for a conversion.
                 let mime_type = metadata.mime_type.as_deref().unwrap_or_default();
-                if !PhotoService::is_browser_displayable(mime_type) {
-                    if let Err(e) = PhotoService::generate_photo_preview(
+                if !PhotoService::is_browser_displayable(mime_type)
+                    && let Err(e) = PhotoService::generate_photo_preview(
                         &media.filepath,
                         preview_path,
                         expected,
                         0,
                     )
                     .await
-                    {
-                        tracing::warn!("Preview generation failed for media {}: {e:?}", media.id);
-                    }
+                {
+                    tracing::warn!("Preview generation failed for media {}: {e:?}", media.id);
                 }
 
                 PhotoService::generate_photo_thumbnail(&media.filepath, thumbnail_path, expected, 0)
@@ -859,10 +858,10 @@ impl FinishService {
                 continue;
             };
             let receiving = dir.with_file_name(key);
-            if !receiving.exists() {
-                if let Err(e) = fs::rename(&dir, &receiving).await {
-                    tracing::warn!("Could not recover an unfinished upload: {e}");
-                }
+            if !receiving.exists()
+                && let Err(e) = fs::rename(&dir, &receiving).await
+            {
+                tracing::warn!("Could not recover an unfinished upload: {e}");
             }
         }
     }

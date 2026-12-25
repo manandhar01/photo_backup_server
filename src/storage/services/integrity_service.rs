@@ -389,21 +389,21 @@ impl IntegrityService {
             Ok(m) if m.is_file() => m,
             Ok(_) => return problem(IssueKind::Missing, "Not a regular file".into()),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                return problem(IssueKind::Missing, "The file is gone from disk".into())
+                return problem(IssueKind::Missing, "The file is gone from disk".into());
             }
             Err(e) => return problem(IssueKind::Missing, format!("The file can't be read: {e}")),
         };
 
-        if let Some(expected) = size {
-            if metadata.len() != expected as u64 {
-                return problem(
-                    IssueKind::Corrupted,
-                    format!(
-                        "Size is {} bytes; it was {expected} bytes when uploaded",
-                        metadata.len()
-                    ),
-                );
-            }
+        if let Some(expected) = size
+            && metadata.len() != expected as u64
+        {
+            return problem(
+                IssueKind::Corrupted,
+                format!(
+                    "Size is {} bytes; it was {expected} bytes when uploaded",
+                    metadata.len()
+                ),
+            );
         }
 
         if let Some(expected) = hash {
@@ -413,7 +413,7 @@ impl IntegrityService {
                     return problem(
                         IssueKind::Corrupted,
                         "The contents have changed since upload (checksum mismatch)".into(),
-                    )
+                    );
                 }
                 Err(_) => {
                     return problem(IssueKind::Missing, "The file can't be read".into());

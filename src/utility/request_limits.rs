@@ -5,24 +5,24 @@
 //!   client sends must keep coming.
 
 use axum::{
+    Router,
     body::Body,
     extract::Request,
     middleware::{self, Next},
     response::{IntoResponse, Response},
-    Router,
 };
 use hyper::body::{Bytes, Frame, SizeHint};
 use std::{
     future::Future,
     pin::Pin,
     sync::{
-        atomic::{AtomicBool, Ordering},
         Arc,
+        atomic::{AtomicBool, Ordering},
     },
     task::{Context, Poll},
     time::Duration,
 };
-use tokio::time::{sleep, timeout, timeout_at, Instant, Sleep};
+use tokio::time::{Instant, Sleep, sleep, timeout, timeout_at};
 use tokio_util::task::TaskTracker;
 
 use crate::errors::app_error::AppError;
@@ -51,10 +51,10 @@ async fn answer_in_time(req: Request, next: Next, tasks: TaskTracker, limit: Dur
     let body = match timeout_at(deadline, axum::body::to_bytes(body, MAX_BODY)).await {
         Ok(Ok(body)) => body,
         Ok(Err(e)) if is_too_large(&e) => {
-            return AppError::PayloadTooLarge("The request is too large".into()).into_response()
+            return AppError::PayloadTooLarge("The request is too large".into()).into_response();
         }
         Ok(Err(_)) => {
-            return AppError::BadRequest("The request didn't arrive whole".into()).into_response()
+            return AppError::BadRequest("The request didn't arrive whole".into()).into_response();
         }
         Err(_) => return AppError::RequestTimeout.into_response(),
     };

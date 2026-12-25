@@ -1,4 +1,4 @@
-use image::{imageops::FilterType, DynamicImage};
+use image::{DynamicImage, imageops::FilterType};
 use std::{
     fs,
     io::{self, Read},

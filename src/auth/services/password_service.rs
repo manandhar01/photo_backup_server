@@ -41,10 +41,10 @@ impl PasswordService {
             Self::verdict(password, other).await?;
         }
 
-        if verdict == Verdict::RightRehash {
-            if let (Some(user), Some(stored)) = (user, stored) {
-                Self::upgrade(pool, user, stored, password).await;
-            }
+        if verdict == Verdict::RightRehash
+            && let (Some(user), Some(stored)) = (user, stored)
+        {
+            Self::upgrade(pool, user, stored, password).await;
         }
         Ok(verdict != Verdict::Wrong)
     }

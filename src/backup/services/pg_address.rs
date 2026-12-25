@@ -1,6 +1,6 @@
 //! The database address as PostgreSQL's own programs take it.
 
-use percent_encoding::{percent_decode_str, utf8_percent_encode, NON_ALPHANUMERIC};
+use percent_encoding::{NON_ALPHANUMERIC, percent_decode_str, utf8_percent_encode};
 use url::Url;
 
 /// Where `pg_dump` reads the password from. Unlike its arguments, a program's environment can't

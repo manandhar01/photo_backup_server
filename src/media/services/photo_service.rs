@@ -1,8 +1,8 @@
 use chrono::{DateTime, FixedOffset, NaiveDateTime};
 use exif::{Exif, Field, In, Reader, Tag, Value};
 use image::{
-    codecs::jpeg::JpegEncoder, imageops::FilterType, metadata::Orientation, DynamicImage,
-    ImageDecoder, ImageReader, ImageResult,
+    DynamicImage, ImageDecoder, ImageReader, ImageResult, codecs::jpeg::JpegEncoder,
+    imageops::FilterType, metadata::Orientation,
 };
 use imageinfo::ImageInfo;
 use std::{
@@ -16,8 +16,8 @@ use crate::errors::app_error::AppError;
 use crate::media::{
     models::MediaMetadataModel,
     services::{
-        FileDates, LivePhotoService, LocationService, ThumbnailService, VideoService,
-        THUMBNAIL_SIZE,
+        FileDates, LivePhotoService, LocationService, THUMBNAIL_SIZE, ThumbnailService,
+        VideoService,
     },
 };
 
@@ -276,18 +276,18 @@ impl PhotoService {
             AppError::InternalServerError("Failed to decode image".into())
         })?;
 
-        if let Some((w, h)) = expected {
-            if !aspect_matches(img.width(), img.height(), w, h) {
-                tracing::warn!(
-                    "ffmpeg decoded {filepath} as {}x{}, expected the aspect of {w}x{h}; \
+        if let Some((w, h)) = expected
+            && !aspect_matches(img.width(), img.height(), w, h)
+        {
+            tracing::warn!(
+                "ffmpeg decoded {filepath} as {}x{}, expected the aspect of {w}x{h}; \
                      tiled HEIC needs ffmpeg 7.1 or newer",
-                    img.width(),
-                    img.height()
-                );
-                return Err(AppError::InternalServerError(
-                    "Failed to decode image".into(),
-                ));
-            }
+                img.width(),
+                img.height()
+            );
+            return Err(AppError::InternalServerError(
+                "Failed to decode image".into(),
+            ));
         }
 
         Ok(img)
