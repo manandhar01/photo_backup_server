@@ -61,6 +61,13 @@ impl AppState {
     }
 }
 
+/// Brings the database up to date, creating the tables in an empty one. The same as
+/// `sqlx migrate run`, and it carries on where that left off. Refuses a database that a newer
+/// version of the server has already changed.
+pub async fn migrate(pool: &sqlx::PgPool) -> Result<(), sqlx::migrate::MigrateError> {
+    sqlx::migrate!().run(pool).await
+}
+
 pub async fn create_app() -> Router {
     let database_url = std::env::var("DATABASE_URL").expect("DATABASE_URL must be set");
     let pool = match PgPoolOptions::new()
@@ -77,6 +84,11 @@ pub async fn create_app() -> Router {
             std::process::exit(1)
         }
     };
+
+    if let Err(e) = migrate(&pool).await {
+        tracing::error!("Could not update the database, so the server didn't start: {e}");
+        std::process::exit(1)
+    }
 
     let state = Arc::new(AppState {
         db: pool,

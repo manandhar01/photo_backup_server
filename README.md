@@ -221,16 +221,20 @@ write, and the data is still restored. Any other error is real.
 
 ## Running locally
 
-Requirements: Rust (`rustup` installs the version in `rust-toolchain.toml`), PostgreSQL, `ffmpeg`
-(7.1 or newer for iPhone HEIC photos, built with `libx264` for browser-friendly video copies), and
-`sqlx-cli`. Building needs no database: the queries are checked against the committed `.sqlx`.
+Requirements: Rust (`rustup` installs the version in `rust-toolchain.toml`), PostgreSQL, and
+`ffmpeg` (7.1 or newer for iPhone HEIC photos, built with `libx264` for browser-friendly video
+copies). Building needs no database: the queries are checked against the committed `.sqlx`.
 
 ```bash
 cp env.example .env           # fill in the database, JWT, and port settings
-cargo install sqlx-cli
-cargo migration:r             # runs the migrations (alias for `sqlx migrate run`)
 cargo run
 ```
+
+The database in `DATABASE_URL` must exist; it can be empty. At start-up the server creates its tables
+or brings them up to date, before it accepts requests. This includes databases that were set up with
+`sqlx migrate run`, which is no longer needed. If an update fails, the server says why and doesn't
+start. It also refuses a database that a newer version of the server has already updated, so make a
+backup before updating if you may want to go back.
 
 For development with auto-reload, install `cargo-watch` and run `cargo start:dev`.
 Uploaded files are stored under `UPLOAD_DIR` (default `./uploads`).
