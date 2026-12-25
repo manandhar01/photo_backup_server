@@ -49,6 +49,7 @@ PostgreSQL · jsonwebtoken · ffmpeg
 
 | Method | Route | Description |
 | --- | --- | --- |
+| `GET` | `/health` | No sign-in needed. `200` with `{"status": "ok", "database": true}`, or `503` when the database doesn't answer within 2 seconds |
 | `POST` | `/auth/register` | Create an account; `403` when registration is closed |
 | `POST` | `/auth/login` | Log in and receive tokens |
 | `POST` | `/auth/refresh-tokens` | Exchange a refresh token for new tokens |
@@ -100,6 +101,16 @@ changes nothing: give all but one of them another email (`update users set email
 
 **Errors** are JSON: `{"message": "name is required", "status": 422, "code": "FORM_ERROR"}`. `message`
 is for people and may change; programs should use the HTTP status or `code`. Only `416` has no body.
+
+**Time limits.** Ordinary requests are answered within 25 seconds, or with `503`. A change goes on
+after that, and also when the client disconnects, so it's never left half done. Routes that send or
+receive files have no overall limit: `POST /media`, and `stream`, `download`, `thumbnail`, `preview`
+and `zip/{token}` under `/media`. A request whose body stops arriving (for 25 seconds; 60 for those
+routes) gets `408`.
+
+**Stopping.** On SIGTERM (`docker stop`) or Ctrl-C the server takes no new connections and gives open
+requests 5 seconds, then unfinished changes 3 more. It is always gone within 10. Uploads that are cut
+off continue where they were once the client sends the missing chunks.
 
 **Registering.** The first account can always be registered; after that registration is closed
 (`403`) unless `ALLOW_REGISTRATION=true`. So register your own account right after the first start,

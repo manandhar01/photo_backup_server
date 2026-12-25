@@ -16,13 +16,28 @@ use crate::media::handlers::{
     unfavorite_media, upload_chunk,
 };
 
-pub fn media_routes(app_state: Arc<AppState>) -> Router {
+/// Routes that send or receive files; see `request_limits`.
+pub fn media_file_routes(app_state: Arc<AppState>) -> Router {
     Router::new()
         .route(
             "/media",
             // Chunk size limit plus headroom for the other multipart fields.
             post(upload_chunk).layer(DefaultBodyLimit::max(app_state.max_chunk_bytes + 64 * 1024)),
         )
+        .route("/media/zip/{token}", get(download_zip))
+        .route("/media/{id}/download", post(download_chunk))
+        .route("/media/{id}/thumbnail", get(get_thumbnail))
+        .route("/media/{id}/preview", get(get_preview))
+        .route("/media/{id}/stream", get(stream_media))
+        .layer(middleware::from_fn_with_state(
+            app_state.clone(),
+            auth_middleware,
+        ))
+        .with_state(app_state)
+}
+
+pub fn media_routes(app_state: Arc<AppState>) -> Router {
+    Router::new()
         .route("/media/list", post(get_media_list))
         .route("/media/timeline", post(get_media_timeline))
         .route("/media/on-this-day", post(get_on_this_day))
@@ -30,7 +45,6 @@ pub fn media_routes(app_state: Arc<AppState>) -> Router {
         .route("/media/similar", post(get_similar))
         .route("/media/similar/dismiss", post(dismiss_similar))
         .route("/media/zip", post(prepare_zip))
-        .route("/media/zip/{token}", get(download_zip))
         .route("/media/check-hashes", post(check_hashes))
         .route("/media/device-details", post(post_device_details))
         .route("/media/trash/list", post(get_trash_list))
@@ -42,10 +56,6 @@ pub fn media_routes(app_state: Arc<AppState>) -> Router {
         )
         .route("/media/{id}/rotate", post(rotate_media))
         .route("/media/{id}/permanent", delete(delete_media_permanently))
-        .route("/media/{id}/download", post(download_chunk))
-        .route("/media/{id}/thumbnail", get(get_thumbnail))
-        .route("/media/{id}/preview", get(get_preview))
-        .route("/media/{id}/stream", get(stream_media))
         .route("/media/{id}", get(get_media_detail).delete(delete_media))
         .layer(middleware::from_fn_with_state(
             app_state.clone(),

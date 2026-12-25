@@ -84,6 +84,7 @@ fn build_test_app(
         },
         max_chunk_bytes: 16 * 1024 * 1024,
         timezone: chrono_tz::UTC,
+        changes: Default::default(),
         attempts: Default::default(),
     });
 
@@ -6626,4 +6627,65 @@ async fn error_answers_have_a_code(pool: PgPool) {
     pool.close().await;
     let res = get("/auth/verify", Some(&token)).await;
     assert_eq!(res.json()["code"], "SERVICE_UNAVAILABLE");
+}
+
+// ---------------------------------------------------------------- requests cut off
+
+#[sqlx::test(migrations = "./migrations")]
+async fn emptying_the_trash_goes_on_when_the_client_leaves(pool: PgPool) {
+    let app = test_app(pool.clone());
+    let (token, _) = app.user("alice").await;
+    let id = app
+        .upload_chunk(&token, "a.png", 0, 1, &png_bytes())
+        .await
+        .json()["media_id"]
+        .as_i64()
+        .unwrap() as i32;
+    let path: String = sqlx::query_scalar("select filepath from media where id = $1")
+        .bind(id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let uri = format!("/media/{id}");
+    app.request(Method::DELETE, &uri, Some(&token), None, &[])
+        .await;
+
+    // The request waits for this lock, and the client leaves meanwhile.
+    let mut lock = pool.begin().await.unwrap();
+    sqlx::query("select 1 from media where id = $1 for update")
+        .bind(id)
+        .execute(&mut *lock)
+        .await
+        .unwrap();
+    let request = app.request(Method::DELETE, "/media/trash", Some(&token), None, &[]);
+    let left = tokio::time::timeout(std::time::Duration::from_millis(500), request).await;
+    assert!(left.is_err(), "answered before the lock was released");
+    lock.rollback().await.unwrap();
+
+    for _ in 0..50 {
+        if !Path::new(&path).exists() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    let deleted: bool = sqlx::query_scalar("select deleted_at is not null from media where id=$1")
+        .bind(id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert!(deleted, "the row");
+    assert!(!Path::new(&path).exists(), "the file was left behind");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn health_tells_whether_the_database_answers(pool: PgPool) {
+    let app = test_app(pool.clone());
+    let res = app.request(Method::GET, "/health", None, None, &[]).await;
+    assert_eq!(res.status, StatusCode::OK);
+    assert_eq!(res.json(), json!({"status": "ok", "database": true}));
+
+    pool.close().await;
+    let res = app.request(Method::GET, "/health", None, None, &[]).await;
+    assert_eq!(res.status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(res.json(), json!({"status": "down", "database": false}));
 }
