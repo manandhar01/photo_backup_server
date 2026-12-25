@@ -52,7 +52,7 @@ PostgreSQL · jsonwebtoken · ffmpeg
 | `POST` | `/auth/register` | Create an account |
 | `POST` | `/auth/login` | Log in and receive tokens |
 | `POST` | `/auth/refresh-tokens` | Exchange a refresh token for new tokens |
-| `POST` | `/auth/logout` | Revoke the refresh token sent as the bearer token (`204`) |
+| `POST` | `/auth/logout` | End the sign-in of the refresh token sent as the bearer token (`204`) |
 | `GET` | `/auth/verify` | Check an access token |
 | `GET` | `/user/self` | Current user, with `is_admin` (whether the account is listed in `ADMIN_EMAILS`) |
 | `POST` | `/media` | Upload a chunk (multipart: `fileName`, `chunkNumber`, `totalChunks`, `chunk`, optional `uploadId`) |
@@ -92,6 +92,18 @@ PostgreSQL · jsonwebtoken · ffmpeg
 | `GET` | `/storage/status` | Disk space, the caller's library size, scan progress, and the caller's problem files from the latest completed scan |
 | `POST` | `/storage/backup` | Admin only (`403` otherwise). Start a backup now (`202` with `backup_id`; `409` if one is running; `400` if `BACKUP_DIR` isn't set). Its progress and result appear under `backup` in `/storage/status` |
 | `POST` | `/storage/scan` | Admin only (`403` otherwise). Start an integrity scan now (`202` with `scan_id`; `409` if one is running) |
+
+**Staying signed in.** Every refresh gives a new refresh token. The old one keeps working until the
+new one is itself used to refresh, so a device that didn't get the answer can ask again. If an app
+and its background task refresh at the same moment, each gets a token and both keep working; this
+means one sign-in can have more than one line of valid tokens. Logging out ends them all: the token
+used to log out, those before it, and any other given out for that sign-in. Other devices stay signed
+in. The database stores only hashes of tokens that no longer work, and rows of expired ones are
+deleted daily.
+
+These routes, and every route that needs an access token, answer `401` only for a bad or ended token
+or a deleted account. When the server can't reach its database they answer `503`: clients should keep
+their tokens and try again later.
 
 All `/media`, `/albums`, `/storage` and `/user` routes need an access token. Media routes only return the caller's own
 media; anything else is `404`. `/media/list` takes `limit` (1–100, default 20), `offset` and `sort`:

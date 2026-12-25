@@ -18,8 +18,7 @@ pub fn get_access_token_expiry() -> i64 {
         .unwrap_or(default_value)
 }
 
-/// 90 days. Each refresh issues a new refresh token (the old one can't be
-/// used again), so this is how long a device can go without connecting —
+/// 90 days. Each refresh issues a new refresh token, so this is how long a device can go without connecting —
 /// e.g. a phone that backs up in the background — before signing in again.
 const DEFAULT_REFRESH_TOKEN_SECONDS: i64 = 90 * 24 * 60 * 60;
 

@@ -14,6 +14,8 @@ pub enum AppError {
     RangeNotSatisfiable(u64),
     /// The server is too low on disk space to accept more data.
     InsufficientStorage(String),
+    /// The database can't be reached: nothing is wrong with the request, try again later.
+    ServiceUnavailable(String),
     InternalServerError(String),
     EndOfFile,
 }
@@ -21,6 +23,12 @@ pub enum AppError {
 impl AppError {
     pub fn internal() -> Self {
         AppError::InternalServerError("Something went wrong".into())
+    }
+
+    /// For a failed query where any other answer would be read as "signed out".
+    pub fn unavailable(error: sqlx::Error) -> Self {
+        tracing::error!("Database error: {error}");
+        AppError::ServiceUnavailable("The server can't reach its database. Try again later".into())
     }
 }
 

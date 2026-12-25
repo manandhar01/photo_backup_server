@@ -4,7 +4,6 @@ use axum::{
     Extension, Json,
 };
 use axum_extra::{headers::UserAgent, TypedHeader};
-use chrono::{DateTime, TimeZone, Utc};
 use core::net::SocketAddr;
 use sqlx::PgPool;
 use std::sync::Arc;
@@ -104,11 +103,7 @@ pub async fn login(
             );
             return Err(AppError::Unauthorized("Invalid credentials".into()));
         }
-        Err(e) => {
-            record_login_activity(&state.db, activity).await;
-            warn!("Login failed: email={}, reason={e}", &payload.email);
-            return Err(AppError::Unauthorized("Invalid credentials".into()));
-        }
+        Err(e) => return Err(AppError::unavailable(e)),
     };
 
     activity.user_id = Some(user.id);
@@ -128,15 +123,7 @@ pub async fn login(
         return Err(AppError::Unauthorized("Invalid credentials".into()));
     }
 
-    let response =
-        match RefreshTokenService::generate_token_pair(&state.db, &user, None, None).await {
-            Ok(response) => response,
-            Err(e) => {
-                record_login_activity(&state.db, activity).await;
-                warn!("Login failed: email={}, reason={e:?}", &payload.email);
-                return Err(e);
-            }
-        };
+    let response = RefreshTokenService::sign_in(&user)?;
 
     activity.success = true;
     record_login_activity(&state.db, activity).await;
@@ -145,7 +132,7 @@ pub async fn login(
         &user.id, &user.email
     );
 
-    Ok(response)
+    Ok(Json(response))
 }
 
 pub async fn refresh_tokens(
@@ -163,25 +150,15 @@ pub async fn refresh_tokens(
         user_agent: user_agent.map(|TypedHeader(ua)| ua.to_string()),
     };
 
-    let expires_at: Option<DateTime<Utc>> = Utc
-        .timestamp_opt(refresh_token_payload.exp as i64, 0)
-        .single();
-
-    let response = match RefreshTokenService::generate_token_pair(
-        &state.db,
-        &user,
-        Some(refresh_token_payload.token),
-        expires_at,
-    )
-    .await
-    {
-        Ok(response) => response,
-        Err(e) => {
-            record_login_activity(&state.db, activity).await;
-            warn!("Token refresh failed: email={}, reason={e:?}", &user.email);
-            return Err(e);
-        }
-    };
+    let response =
+        match RefreshTokenService::exchange(&state.db, &user, &refresh_token_payload).await {
+            Ok(response) => response,
+            Err(e) => {
+                record_login_activity(&state.db, activity).await;
+                warn!("Token refresh failed: email={}, reason={e:?}", &user.email);
+                return Err(e);
+            }
+        };
 
     activity.success = true;
     record_login_activity(&state.db, activity).await;
@@ -190,22 +167,17 @@ pub async fn refresh_tokens(
         &user.id, &user.email
     );
 
-    Ok(response)
+    Ok(Json(response))
 }
 
-/// Revokes the refresh token sent in the Authorization header. Access tokens
-/// already issued stay valid until they expire (JWT_VALIDITY).
+/// Ends the sign-in of the refresh token sent in the Authorization header, with every token
+/// given out for it. Access tokens already issued stay valid until they expire (JWT_VALIDITY).
 pub async fn logout(
     State(state): State<Arc<AppState>>,
     Extension(refresh_token_payload): Extension<RefreshTokenPayloadDto>,
     Extension(user): Extension<UserModel>,
 ) -> Result<StatusCode, AppError> {
-    let expires_at = Utc
-        .timestamp_opt(refresh_token_payload.exp as i64, 0)
-        .single()
-        .ok_or_else(AppError::internal)?;
-
-    RefreshTokenService::revoke(&state.db, &user, &refresh_token_payload.token, expires_at).await?;
+    RefreshTokenService::log_out(&state.db, &user, &refresh_token_payload).await?;
     info!("Logout: user_id={}", user.id);
 
     Ok(StatusCode::NO_CONTENT)

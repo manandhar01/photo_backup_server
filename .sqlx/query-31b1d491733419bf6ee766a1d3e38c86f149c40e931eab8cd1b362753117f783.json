@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "insert into refresh_tokens (user_id, token_hash, expires_at) values ($1, $2, $3)\n               on conflict (token_hash) do nothing",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int4",
+        "Varchar",
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "31b1d491733419bf6ee766a1d3e38c86f149c40e931eab8cd1b362753117f783"
+}
