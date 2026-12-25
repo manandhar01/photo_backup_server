@@ -53,6 +53,13 @@ impl UserService {
         .await
     }
 
+    /// Whose upload folder `uuid` names, deleted accounts included.
+    pub async fn find_owner(pool: &PgPool, uuid: uuid::Uuid) -> sqlx::Result<Option<UserModel>> {
+        sqlx::query_as!(UserModel, r#"select * from users where uuid = $1"#, uuid)
+            .fetch_optional(pool)
+            .await
+    }
+
     pub async fn delete_user(pool: &PgPool, user_id: i32) -> sqlx::Result<Option<UserModel>> {
         let actor_id = AuthService::id();
         let now = Utc::now();

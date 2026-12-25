@@ -67,9 +67,9 @@ impl LivePhotoService {
     }
 
     /// Links `media` with the other half of its Live Photo, if that has been
-    /// uploaded. Returns whether a pair was made.
+    /// uploaded. Returns whether a pair was made. Part of the caller's transaction.
     pub async fn pair(
-        pool: &sqlx::PgPool,
+        db: &mut sqlx::PgConnection,
         media: &MediaModel,
         content_identifier: &str,
     ) -> Result<bool, AppError> {
@@ -80,7 +80,6 @@ impl LivePhotoService {
             MediaTypeEnum::Unknown => return Ok(false),
         };
 
-        let mut tx = pool.begin().await?;
         // The oldest unlinked match of the other kind.
         let other = sqlx::query_scalar!(
             r#"select m.id from media m
@@ -97,7 +96,7 @@ impl LivePhotoService {
             content_identifier,
             is_photo,
         )
-        .fetch_optional(&mut *tx)
+        .fetch_optional(&mut *db)
         .await?;
 
         let Some(other) = other else {
@@ -115,7 +114,7 @@ impl LivePhotoService {
             photo,
             video
         )
-        .execute(&mut *tx)
+        .execute(&mut *db)
         .await?;
         // The clip takes the photo's trash state, so a clip uploaded after
         // its photo was trashed doesn't sit alone in the library.
@@ -126,9 +125,8 @@ impl LivePhotoService {
             photo,
             video
         )
-        .execute(&mut *tx)
+        .execute(&mut *db)
         .await?;
-        tx.commit().await?;
 
         tracing::info!("Linked Live Photo {photo} with its clip {video}");
         Ok(true)
