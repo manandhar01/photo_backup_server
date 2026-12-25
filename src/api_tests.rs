@@ -372,6 +372,118 @@ async fn register_login_and_self(pool: PgPool) {
     assert_eq!(res.json()["username"], "alice");
 }
 
+impl TestApp {
+    async fn login_status(&self, email: &str) -> StatusCode {
+        let body = json!({"email": email, "password": "correct horse"});
+        self.request(Method::POST, "/auth/login", None, Some(body), &[])
+            .await
+            .status
+    }
+
+    async fn register_as(&self, email: &str, username: &str) -> TestResponse {
+        let body = json!({"email": email, "username": username, "password": "correct horse"});
+        self.request(Method::POST, "/auth/register", None, Some(body), &[])
+            .await
+    }
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn an_email_means_one_account_in_any_letter_case(pool: PgPool) {
+    let app = test_app(pool);
+    let res = app.register_as("Al.ice_1@Example.com", "alice").await;
+    assert_eq!(res.status, StatusCode::OK);
+    assert_eq!(res.json()["email"], "Al.ice_1@Example.com", "kept as typed");
+
+    for email in [
+        "Al.ice_1@Example.com",
+        "al.ice_1@example.com",
+        "AL.ICE_1@EXAMPLE.COM",
+    ] {
+        assert_eq!(app.login_status(email).await, StatusCode::OK, "{email}");
+    }
+    // Every character stands for itself.
+    for email in [
+        "al.iceX1@example.com",
+        "%",
+        "al%",
+        "____________________",
+        "al.ice\\_1@example.com",
+    ] {
+        let status = app.login_status(email).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{email}");
+    }
+    assert_eq!(
+        app.register_as("al.iceX1@example.com", "x").await.status,
+        StatusCode::OK
+    );
+    assert_eq!(
+        app.login_status("al.ice_1@example.com").await,
+        StatusCode::OK
+    );
+    assert_eq!(
+        app.login_status("al._ce_1@example.com").await,
+        StatusCode::UNAUTHORIZED
+    );
+
+    let res = app.register_as("al.ice_1@example.COM", "other").await;
+    assert_eq!(res.status, StatusCode::CONFLICT);
+    assert_eq!(res.json()["message"], "Email or username already in use");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn only_the_listed_email_makes_an_admin(pool: PgPool) {
+    let app = test_app(pool.clone());
+    app.user("alice").await;
+    let mut user =
+        crate::user::services::UserService::find_user_by_id(&pool, id_of(&pool, "alice").await)
+            .await
+            .unwrap()
+            .unwrap();
+    let mut state = (*app.state).clone();
+    state.admin_emails = vec!["kim@example.com".into()];
+
+    for (email, admin) in [
+        ("kim@example.com", true),
+        ("KIM@Example.com", true),
+        // The Kelvin sign, which lower-cases to a plain "k".
+        ("\u{212a}im@example.com", false),
+        ("tim@example.com", false),
+    ] {
+        user.email = email.into();
+        assert_eq!(state.is_admin(&user), admin, "{email}");
+    }
+}
+
+#[sqlx::test(migrations = false)]
+async fn accounts_differing_only_in_case_stop_the_migration(pool: PgPool) {
+    sqlx::migrate!()
+        .run_to(20261226090000, &pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "insert into users (email, username) values
+         ('sam@example.com', 'a'), ('Sam@example.com', 'b'), ('other@example.com', 'c')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let (a, b) = (id_of(&pool, "a").await, id_of(&pool, "b").await);
+    let users = count(&pool, "users").await;
+
+    let error = crate::app::migrate(&pool).await.unwrap_err().to_string();
+    assert!(error.contains(&format!("{a}, {b}")), "{error}");
+    assert!(error.contains("letter case"), "{error}");
+    assert!(!error.contains("sam@"), "no emails in the log: {error}");
+    assert_eq!(count(&pool, "users").await, users);
+
+    // Once one of them is changed, it goes on.
+    sqlx::query("update users set email = 'sam2@example.com' where username = 'b'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    crate::app::migrate(&pool).await.unwrap();
+}
+
 #[sqlx::test(migrations = "./migrations")]
 async fn register_rejects_duplicates_and_bad_input(pool: PgPool) {
     let app = test_app(pool);

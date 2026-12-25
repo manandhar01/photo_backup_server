@@ -93,6 +93,11 @@ PostgreSQL · jsonwebtoken · ffmpeg
 | `POST` | `/storage/backup` | Admin only (`403` otherwise). Start a backup now (`202` with `backup_id`; `409` if one is running; `400` if `BACKUP_DIR` isn't set). Its progress and result appear under `backup` in `/storage/status` |
 | `POST` | `/storage/scan` | Admin only (`403` otherwise). Start an integrity scan now (`202` with `scan_id`; `409` if one is running) |
 
+An email belongs to one account, whatever its letter case. If a database from before this rule has
+accounts whose emails differ only in letter case, the server doesn't start. It logs their ids and
+changes nothing: give all but one of them another email (`update users set email = '...' where id =
+...`), then start it again.
+
 **Staying signed in.** Every refresh gives a new refresh token. The old one keeps working until the
 new one is itself used to refresh, so a device that didn't get the answer can ask again. If an app
 and its background task refresh at the same moment, each gets a token and both keep working; this
