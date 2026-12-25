@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "update media_metadata set dhash = $2, dhash_checked_at = now()\n               where media_id = $1 and deleted_at is null",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int4",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "5f5ec908a18960d1f1216133a0add8e7c8f4b50395b0a6a40b31fc7c33c7f4bd"
+}

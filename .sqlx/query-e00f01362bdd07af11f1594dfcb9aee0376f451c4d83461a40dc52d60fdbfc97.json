@@ -1,0 +1,32 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "select count(*) from media a\n               left join media_metadata b on a.id = b.media_id and b.deleted_at is null\n               where a.deleted_at is null and a.trashed_at is null and a.user_id = $1\n                 and a.live_photo_id is null\n                 and (not $2 or a.favorited_at is not null)\n                 and ($3::int is null or exists (\n                     select 1 from album_media am where am.album_id = $3 and am.media_id = a.id))\n                 and ($4::int is null or a.media_type = $4)\n                 and not exists (\n                     select 1 from unnest($5::text[]) p\n                     where concat_ws(' ', coalesce(b.original_filename, a.filename), b.camera_make, b.camera_model)\n                           not ilike p)\n                 and ($10::bool is null\n                      or (coalesce(b.subtypes, '{}') && array['screenshot', 'screen_recording']) = $10)\n                 and ($6::float8 is null or (\n                     b.latitude between $6 and $8::float8\n                     and case when $7::float8 <= $9::float8 then b.longitude between $7 and $9\n                              else b.longitude >= $7 or b.longitude <= $9 end))",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "count",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int4",
+        "Bool",
+        "Int4",
+        "Int4",
+        "TextArray",
+        "Float8",
+        "Float8",
+        "Float8",
+        "Float8",
+        "Bool"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "e00f01362bdd07af11f1594dfcb9aee0376f451c4d83461a40dc52d60fdbfc97"
+}

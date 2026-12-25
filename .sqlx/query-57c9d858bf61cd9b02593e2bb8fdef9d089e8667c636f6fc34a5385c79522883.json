@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "delete from integrity_issues where scan_id <> $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int4"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "57c9d858bf61cd9b02593e2bb8fdef9d089e8667c636f6fc34a5385c79522883"
+}

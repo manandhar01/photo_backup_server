@@ -1,0 +1,30 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "select count(*) as \"items!\", coalesce(sum(mm.size), 0)::bigint as \"bytes!\"\n           from media m\n           left join media_metadata mm on mm.media_id = m.id and mm.deleted_at is null\n           where m.user_id = $1 and m.deleted_at is null",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "items!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "bytes!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int4"
+      ]
+    },
+    "nullable": [
+      null,
+      null
+    ]
+  },
+  "hash": "e0f4d8769c76aa74fb82a9aaa2c9957897997421aeca7d2bf429e3e49ee9f97f"
+}

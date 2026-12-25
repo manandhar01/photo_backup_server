@@ -1,0 +1,227 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "select a.*, to_jsonb(b) as media_metadata\n               from media a\n               left join media_metadata b on a.id = b.media_id and b.deleted_at is null\n               where a.deleted_at is null and a.trashed_at is null and a.user_id = $1\n                 and a.live_photo_id is null\n                 and (not $5 or a.favorited_at is not null)\n                 and ($6::int is null or exists (\n                     select 1 from album_media am where am.album_id = $6 and am.media_id = a.id))\n                 and ($7::int is null or a.media_type = $7)\n                 and not exists (\n                     select 1 from unnest($8::text[]) p\n                     where concat_ws(' ', coalesce(b.original_filename, a.filename), b.camera_make, b.camera_model)\n                           not ilike p)\n                 and ($13::bool is null\n                      or (coalesce(b.subtypes, '{}') && array['screenshot', 'screen_recording']) = $13)\n                 and ($9::float8 is null or (\n                     b.latitude between $9 and $11::float8\n                     and case when $10::float8 <= $12::float8 then b.longitude between $10 and $12\n                              else b.longitude >= $10 or b.longitude <= $12 end))\n               order by\n                   case when $4 = 'uploaded' then a.created_at\n                        else coalesce(b.taken_at, a.created_at) end desc nulls last,\n                   a.id desc\n               limit $2 offset $3",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "media",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "uuid",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "media",
+            "name": "uuid"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "user_id",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "media",
+            "name": "user_id"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "filename",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "media",
+            "name": "filename"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "filepath",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "media",
+            "name": "filepath"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "media_type",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "media",
+            "name": "media_type"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "created_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "media",
+            "name": "created_at"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "updated_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "media",
+            "name": "updated_at"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "deleted_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "media",
+            "name": "deleted_at"
+          }
+        }
+      },
+      {
+        "ordinal": 9,
+        "name": "created_by",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "media",
+            "name": "created_by"
+          }
+        }
+      },
+      {
+        "ordinal": 10,
+        "name": "updated_by",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "media",
+            "name": "updated_by"
+          }
+        }
+      },
+      {
+        "ordinal": 11,
+        "name": "trashed_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "media",
+            "name": "trashed_at"
+          }
+        }
+      },
+      {
+        "ordinal": 12,
+        "name": "favorited_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "media",
+            "name": "favorited_at"
+          }
+        }
+      },
+      {
+        "ordinal": 13,
+        "name": "rotation",
+        "type_info": "Int2",
+        "origin": {
+          "Table": {
+            "table": "media",
+            "name": "rotation"
+          }
+        }
+      },
+      {
+        "ordinal": 14,
+        "name": "live_video_id",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "media",
+            "name": "live_video_id"
+          }
+        }
+      },
+      {
+        "ordinal": 15,
+        "name": "live_photo_id",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "media",
+            "name": "live_photo_id"
+          }
+        }
+      },
+      {
+        "ordinal": 16,
+        "name": "media_metadata",
+        "type_info": "Jsonb",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int4",
+        "Int8",
+        "Int8",
+        "Text",
+        "Bool",
+        "Int4",
+        "Int4",
+        "TextArray",
+        "Float8",
+        "Float8",
+        "Float8",
+        "Float8",
+        "Bool"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      false,
+      true,
+      true,
+      null
+    ]
+  },
+  "hash": "5e72a5887a7312fa44ca120283e670d8c55fd3610410c9fbec539f8d9d85f7c2"
+}

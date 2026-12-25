@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "update backup_runs\n               set status = 'failed', finished_at = now(),\n                   error = 'Interrupted: the server stopped during the backup'\n               where status = 'running'",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "70205a19c288f8fdf0f3ca8c537644232ec856011b0800d7f1d487842c5833b2"
+}

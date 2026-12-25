@@ -1,0 +1,104 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "select i.id, i.kind, i.media_id, i.path, i.detail, i.created_at,\n                      coalesce(m.trashed_at is not null, false) as \"in_trash!\",\n                      (select mm.original_filename from media_metadata mm\n                       where mm.media_id = m.id and mm.deleted_at is null\n                       order by mm.id limit 1) as original_filename\n               from integrity_issues i\n               left join media m on m.id = i.media_id\n               where i.scan_id = $1 and i.user_id = $2\n                 and (i.media_id is null or m.deleted_at is null)\n               order by i.kind = 'orphan', i.id\n               limit $3",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "integrity_issues",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "kind",
+        "type_info": "Varchar",
+        "origin": {
+          "Table": {
+            "table": "integrity_issues",
+            "name": "kind"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "media_id",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "integrity_issues",
+            "name": "media_id"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "path",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "integrity_issues",
+            "name": "path"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "detail",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "integrity_issues",
+            "name": "detail"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "created_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "integrity_issues",
+            "name": "created_at"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "in_trash!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 7,
+        "name": "original_filename",
+        "type_info": "Varchar",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int4",
+        "Int4",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      true,
+      false,
+      true,
+      false,
+      null,
+      null
+    ]
+  },
+  "hash": "0565680634f5a26430169d01169ed3eaa47c9812706733b739e8209971b14d50"
+}

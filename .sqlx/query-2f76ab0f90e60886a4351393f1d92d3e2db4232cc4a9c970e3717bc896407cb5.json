@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "insert into media_metadata (media_id, hash, mime_type)\n         select $1, hash, mime_type from media_metadata where media_id = $2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int4",
+        "Int4"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "2f76ab0f90e60886a4351393f1d92d3e2db4232cc4a9c970e3717bc896407cb5"
+}

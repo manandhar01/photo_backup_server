@@ -1,0 +1,36 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "select m.id, m.trashed_at is not null as \"in_trash!\"\n               from media m join media_metadata mm on mm.media_id = m.id\n               where m.user_id = $1 and m.deleted_at is null and mm.deleted_at is null and mm.hash = $2\n               order by m.trashed_at is not null, m.id\n               limit 1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "media",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "in_trash!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int4",
+        "Text"
+      ]
+    },
+    "nullable": [
+      false,
+      null
+    ]
+  },
+  "hash": "a8183585ac60f37cd8c2cbb3e21eeb2b29ca826ff34679563ec9b5fd127c946e"
+}

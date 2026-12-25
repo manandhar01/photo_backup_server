@@ -1,0 +1,29 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "select distinct mm.hash as \"hash!\"\n               from media m\n               join media_metadata mm on mm.media_id = m.id\n               where m.user_id = $1 and mm.hash = any($2)\n                 and (m.deleted_at is not null or m.trashed_at is not null)\n                 and not exists (\n                     select 1 from media l\n                     join media_metadata lm on lm.media_id = l.id and lm.deleted_at is null\n                     where l.user_id = $1 and l.deleted_at is null and l.trashed_at is null\n                       and lm.hash = mm.hash)\n               order by 1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "hash!",
+        "type_info": "Varchar",
+        "origin": {
+          "Table": {
+            "table": "media_metadata",
+            "name": "hash"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int4",
+        "TextArray"
+      ]
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "d452f3d5fd447b8c652490f18967d60d2b07b101f1c412f9aa210c6940673912"
+}

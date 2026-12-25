@@ -1,0 +1,101 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "select a.id as \"id!\", a.filepath as \"filepath!\", a.filename as \"filename!\", a.created_at,\n                      b.original_filename as \"original_filename?\",\n                      b.taken_at_local as \"taken_at_local?\", b.size as \"size?\"\n               from media a\n               left join media_metadata b on a.id = b.media_id and b.deleted_at is null\n               where a.user_id = $1 and a.deleted_at is null and a.id = any($2)",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id!",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "media",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "filepath!",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "media",
+            "name": "filepath"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "filename!",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "media",
+            "name": "filename"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "created_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "media",
+            "name": "created_at"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "original_filename?",
+        "type_info": "Varchar",
+        "origin": {
+          "Table": {
+            "table": "media_metadata",
+            "name": "original_filename"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "taken_at_local?",
+        "type_info": "Timestamp",
+        "origin": {
+          "Table": {
+            "table": "media_metadata",
+            "name": "taken_at_local"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "size?",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "media_metadata",
+            "name": "size"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int4",
+        "Int4Array"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      true,
+      true,
+      true,
+      true
+    ]
+  },
+  "hash": "4809beb6a1af805d5a62537f50221dd284007e3ffe484abb8cb6912dc11857a3"
+}

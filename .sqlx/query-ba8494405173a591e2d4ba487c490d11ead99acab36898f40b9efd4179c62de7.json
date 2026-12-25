@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "select filepath from media where id = $1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "filepath",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "media",
+            "name": "filepath"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int4"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "ba8494405173a591e2d4ba487c490d11ead99acab36898f40b9efd4179c62de7"
+}

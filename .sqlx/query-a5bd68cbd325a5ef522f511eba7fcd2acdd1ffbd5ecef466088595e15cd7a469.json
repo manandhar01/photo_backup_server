@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "update albums set updated_at = now(), updated_by = $2 where id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int4",
+        "Int4"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "a5bd68cbd325a5ef522f511eba7fcd2acdd1ffbd5ecef466088595e15cd7a469"
+}

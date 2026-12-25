@@ -1,0 +1,32 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "select m.id from media m\n               join media_metadata mm on mm.media_id = m.id and mm.deleted_at is null\n               where m.user_id = $1 and m.deleted_at is null and m.id <> $2\n                 and m.media_type = $3 and mm.content_identifier = $4\n                 and (case when $5 then m.live_photo_id else m.live_video_id end) is null\n               order by m.id\n               limit 1\n               for update of m",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "media",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int4",
+        "Int4",
+        "Int4",
+        "Text",
+        "Bool"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "7a88118b703c62ff4dec0f83008da603f7698a58e9c299dc3382914454004673"
+}

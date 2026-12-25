@@ -1,0 +1,93 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "select x.id as \"id!\", x.name as \"name!\", x.created_at as \"created_at!\",\n                      x.updated_at as \"updated_at!\", x.item_count as \"item_count!\",\n                      x.cover_media_id, x.cover_chosen as \"cover_chosen!\",\n                      coalesce((select m.rotation from media m where m.id = x.cover_media_id), 0)::int2\n                          as \"cover_rotation!\"\n               from (with live as (\n                   select am.album_id, am.media_id, am.added_at\n                   from album_media am\n                   join media m on m.id = am.media_id\n                   where m.deleted_at is null and m.trashed_at is null\n               )\n               select al.id, al.name, al.created_at, al.updated_at,\n                      (select count(*) from live where live.album_id = al.id) as item_count,\n                      coalesce(\n                          (select live.media_id from live\n                           where live.album_id = al.id and live.media_id = al.cover_media_id),\n                          (select live.media_id from live where live.album_id = al.id\n                           order by live.added_at desc, live.media_id desc limit 1)\n                      ) as cover_media_id,\n                      exists (select 1 from live\n                              where live.album_id = al.id\n                                and live.media_id = al.cover_media_id) as cover_chosen\n               from albums al\n               where al.user_id = $1 and ($2::int is null or al.id = $2)\n               ) x\n               order by x.updated_at desc, x.id desc",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id!",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "albums",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "name!",
+        "type_info": "Varchar",
+        "origin": {
+          "Table": {
+            "table": "albums",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "created_at!",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "albums",
+            "name": "created_at"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "updated_at!",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "albums",
+            "name": "updated_at"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "item_count!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 5,
+        "name": "cover_media_id",
+        "type_info": "Int4",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 6,
+        "name": "cover_chosen!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 7,
+        "name": "cover_rotation!",
+        "type_info": "Int2",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int4",
+        "Int4"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      null,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "1386f01bb148be2e5b692935d14235181b0ef4dd04b01c79d0b17fa8c90f9d1a"
+}

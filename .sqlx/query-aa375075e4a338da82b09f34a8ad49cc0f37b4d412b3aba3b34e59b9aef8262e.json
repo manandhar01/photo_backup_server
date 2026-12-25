@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "update media_metadata set playback = $2, updated_at = now()\n                   where media_id = $1 and deleted_at is null\n                     and exists (select 1 from media\n                                 where id = $1 and deleted_at is null)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int4",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "aa375075e4a338da82b09f34a8ad49cc0f37b4d412b3aba3b34e59b9aef8262e"
+}

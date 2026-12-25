@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "update integrity_scans\n               set status = 'failed', finished_at = now(),\n                   error = 'Interrupted: the server stopped during the scan'\n               where status = 'running'",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "4876079caf4580847ba86dbf4af2cb18ca01e0fb5feebe383e92272cc36b3c7d"
+}

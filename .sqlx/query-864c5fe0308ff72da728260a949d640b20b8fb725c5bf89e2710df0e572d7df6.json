@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "update media set trashed_at = null, updated_at = now(), updated_by = $2\n               where live_photo_id = $1 and deleted_at is null and trashed_at is not null",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int4",
+        "Int4"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "864c5fe0308ff72da728260a949d640b20b8fb725c5bf89e2710df0e572d7df6"
+}

@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "update media set live_video_id = $2, updated_at = now()\n               where id = $1 and live_video_id is null",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int4",
+        "Int4"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "302e8785998f066a441dc38b0bc9c580e68c68411eae05585a70027e1f6b0ec9"
+}

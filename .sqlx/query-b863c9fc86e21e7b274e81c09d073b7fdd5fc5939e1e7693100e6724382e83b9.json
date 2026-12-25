@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "delete from album_media where album_id = $1 and media_id = any($2)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int4",
+        "Int4Array"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "b863c9fc86e21e7b274e81c09d073b7fdd5fc5939e1e7693100e6724382e83b9"
+}

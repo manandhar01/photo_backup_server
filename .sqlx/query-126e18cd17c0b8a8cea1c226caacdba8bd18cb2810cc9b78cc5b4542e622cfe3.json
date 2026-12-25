@@ -1,0 +1,53 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "select a.id, a.user_id, a.filename\n               from media a\n               join media_metadata b on a.id = b.media_id and b.deleted_at is null\n               where a.deleted_at is null and b.thumb_width is null\n                 and a.media_type in ($1, $2)\n               order by a.id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "media",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "user_id",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "media",
+            "name": "user_id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "filename",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "media",
+            "name": "filename"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int4",
+        "Int4"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "126e18cd17c0b8a8cea1c226caacdba8bd18cb2810cc9b78cc5b4542e622cfe3"
+}

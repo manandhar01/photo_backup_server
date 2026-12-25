@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "insert into devices (user_id, device_key, name, platform, app_version,\n                                    last_seen_at, last_attempt_at, last_complete_at,\n                                    last_error, backed_up, total)\n               values ($1, $2, $3, $4, $5, now(), $6::timestamptz,\n                       case when $7::bool then $6::timestamptz end, $8, $9, $10)\n               on conflict (user_id, device_key) do update set\n                   name = excluded.name,\n                   platform = excluded.platform,\n                   app_version = coalesce(excluded.app_version, devices.app_version),\n                   last_seen_at = now(),\n                   last_attempt_at = greatest(devices.last_attempt_at, excluded.last_attempt_at),\n                   last_complete_at = case when $7::bool\n                       then greatest(devices.last_complete_at, $6::timestamptz)\n                       else devices.last_complete_at end,\n                   last_error = excluded.last_error,\n                   backed_up = coalesce(excluded.backed_up, devices.backed_up),\n                   total = coalesce(excluded.total, devices.total)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int4",
+        "Varchar",
+        "Varchar",
+        "Varchar",
+        "Varchar",
+        "Timestamptz",
+        "Bool",
+        "Text",
+        "Int4",
+        "Int4"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "3007956e3a51edd0d0dd6a906d34f267c8a3899f20fc4e3077afa8c87e061890"
+}
