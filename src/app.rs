@@ -1,7 +1,10 @@
 use axum::{
+    extract::State,
     http::{header, HeaderMap, HeaderValue, Method},
+    routing::get,
     Router,
 };
+use mainstay::health::Health;
 use sqlx::{postgres::PgPoolOptions, PgPool};
 use std::{
     net::{IpAddr, SocketAddr},
@@ -9,6 +12,7 @@ use std::{
     sync::Arc,
     time::Duration,
 };
+use tokio_util::task::TaskTracker;
 use tower_http::cors::CorsLayer;
 
 use crate::album::routes::album_routes;
@@ -20,7 +24,7 @@ use crate::backup::services::{BackupConfig, BackupService};
 use crate::config::{Settings, TokenSettings};
 use crate::device::routes::device_routes;
 use crate::errors::app_error::AppError;
-use crate::media::routes::media_routes;
+use crate::media::routes::{media_file_routes, media_routes};
 use crate::media::services::{
     CaptureDateService, CleanupService, DateQueue, FinishService, LocationService, PlaybackQueue,
     PlaybackService, SimilarService, ThumbnailService, TrashService, UploadFinisher,
@@ -28,6 +32,7 @@ use crate::media::services::{
 use crate::storage::{routes::storage_routes, services::IntegrityService};
 use crate::test::routes::test_routes;
 use crate::user::{models::UserModel, routes::user_routes};
+use crate::utility::request_limits::{self, ANSWER_WITHIN, LONGEST_PAUSE};
 
 #[derive(Debug, Clone)]
 pub struct AppState {
@@ -57,6 +62,8 @@ pub struct AppState {
     pub trusted_proxies: Vec<IpAddr>,
     /// Whether anyone may register, not only the first account (ALLOW_REGISTRATION).
     pub allow_registration: bool,
+    /// Ordinary requests being worked on (see `request_limits`).
+    pub changes: TaskTracker,
     /// Attempts to sign in and to register.
     pub attempts: Arc<AttemptLimits>,
 }
@@ -93,7 +100,8 @@ pub async fn migrate(pool: &sqlx::PgPool) -> Result<(), sqlx::migrate::MigrateEr
     sqlx::migrate!().run(pool).await
 }
 
-pub async fn create_app(settings: Settings) -> Router {
+/// The router, and the work to wait for when the server stops.
+pub async fn create_app(settings: Settings) -> (Router, TaskTracker) {
     let pool = match PgPoolOptions::new()
         .max_connections(10)
         // The default, 30 s, is as long as the phone app waits: it would never get the answer.
@@ -132,6 +140,7 @@ pub async fn create_app(settings: Settings) -> Router {
         admin_emails: settings.admin_emails,
         trusted_proxies: settings.trusted_proxies,
         allow_registration: settings.allow_registration,
+        changes: TaskTracker::new(),
         attempts: Default::default(),
     });
     if state.admin_emails.is_empty() {
@@ -191,20 +200,35 @@ pub async fn create_app(settings: Settings) -> Router {
         None => tracing::warn!("BACKUP_DIR is not set: the server is not backing itself up"),
     }
 
-    build_router(state).layer(cors_layer(settings.frontend_origins))
+    let changes = state.changes.clone();
+    let router = build_router(state).layer(cors_layer(settings.frontend_origins));
+    (router, changes)
 }
 
 pub fn build_router(state: Arc<AppState>) -> Router {
-    Router::new()
-        .merge(test_routes())
+    let ordinary = test_routes()
         .merge(auth_routes(state.clone()))
         .merge(user_routes(state.clone()))
         .merge(media_routes(state.clone()))
         .merge(album_routes(state.clone()))
         .merge(device_routes(state.clone()))
-        .merge(storage_routes(state))
+        .merge(storage_routes(state.clone()));
+    let files = media_file_routes(state.clone());
+
+    request_limits::ordinary(ordinary, state.changes.clone(), ANSWER_WITHIN)
+        .merge(request_limits::files(files, LONGEST_PAUSE))
+        .merge(
+            Router::new()
+                .route("/health", get(health))
+                .with_state(state),
+        )
         .fallback(async || AppError::NotFound("Not found".into()))
         .method_not_allowed_fallback(async || AppError::MethodNotAllowed)
+}
+
+/// For monitoring: 200, or 503 when the database doesn't answer within 2 seconds.
+async fn health(State(state): State<Arc<AppState>>) -> Health {
+    mainstay::health::check(&state.db).await
 }
 
 pub(crate) fn cors_layer(origins: Vec<HeaderValue>) -> CorsLayer {

@@ -20,6 +20,8 @@ pub enum AppError {
     RangeNotSatisfiable(u64),
     /// The server is too low on disk space to accept more data.
     InsufficientStorage(String),
+    /// The client stopped sending its request.
+    RequestTimeout,
     /// Too many attempts; try again after this long.
     TooManyRequests(std::time::Duration),
     /// The database can't be reached: nothing is wrong with the request, try again later.

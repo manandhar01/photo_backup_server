@@ -51,6 +51,11 @@ impl From<AppError> for ErrorResponseDto {
             AppError::InsufficientStorage(m) => {
                 (StatusCode::INSUFFICIENT_STORAGE, "INSUFFICIENT_STORAGE", m)
             }
+            AppError::RequestTimeout => (
+                StatusCode::REQUEST_TIMEOUT,
+                "REQUEST_TIMEOUT",
+                "The request took too long to arrive".into(),
+            ),
             AppError::TooManyRequests(wait) => {
                 let wait = match wait.as_secs().div_ceil(60) {
                     0 | 1 => "1 minute".to_string(),
