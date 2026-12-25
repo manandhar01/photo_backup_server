@@ -120,6 +120,9 @@ conversion that is cut off starts over at the next start. A scan or backup is re
 interrupted: a scheduled one runs again at the next start, one started by hand must be started
 again. Files a backup had already copied stay and aren't copied again.
 
+If the server is cut off while it deletes media for good, for example while emptying a large trash,
+it removes the rest of the files at the next start.
+
 **Registering.** The first account can always be registered; after that registration is closed
 (`403`) unless `ALLOW_REGISTRATION=true`. So register your own account right after the first start,
 before others can reach the server. Deleting accounts doesn't open it again.

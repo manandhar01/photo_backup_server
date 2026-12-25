@@ -421,7 +421,7 @@ pub async fn delete_media_permanently(
         ));
     }
 
-    if !TrashService::delete_permanently(&state.db, &state.upload_dir, &user, media.id).await? {
+    if !TrashService::delete_permanently(&state, &user, media.id).await? {
         // Restored or deleted by a concurrent request.
         return Err(AppError::Conflict("Media is no longer in the trash".into()));
     }
@@ -444,7 +444,7 @@ pub async fn empty_trash(
     State(state): State<Arc<AppState>>,
     Extension(user): Extension<UserModel>,
 ) -> Result<Json<EmptyTrashResponseDto>, AppError> {
-    let deleted = TrashService::empty(&state.db, &state.upload_dir, &user).await?;
+    let deleted = TrashService::empty(&state, &user).await?;
 
     Ok(Json(EmptyTrashResponseDto { deleted }))
 }

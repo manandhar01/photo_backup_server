@@ -1,0 +1,40 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "select m.user_id, d.hash as \"hash!\" from media_metadata d\n               join media m on m.id = d.media_id\n               where m.id = any($1) and d.hash is not null",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "user_id",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "media",
+            "name": "user_id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "hash!",
+        "type_info": "Varchar",
+        "origin": {
+          "Table": {
+            "table": "media_metadata",
+            "name": "hash"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int4Array"
+      ]
+    },
+    "nullable": [
+      false,
+      true
+    ]
+  },
+  "hash": "ec01c3e2e932289a7d26501f52e542aab0cbd602981c260ed1dbec3633864c45"
+}

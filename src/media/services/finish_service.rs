@@ -172,7 +172,8 @@ impl UploadFinisher {
             .is_none_or(|f| f.next <= Instant::now())
     }
 
-    fn content(&self, user_id: i32, hash: &str) -> Arc<tokio::sync::Mutex<()>> {
+    /// To be held while a user's file with this content is stored or removed.
+    pub(super) fn content(&self, user_id: i32, hash: &str) -> Arc<tokio::sync::Mutex<()>> {
         let mut contents = lock(&self.0.contents);
         // Those nobody holds any more.
         contents.retain(|_, m| Arc::strong_count(m) > 1);
