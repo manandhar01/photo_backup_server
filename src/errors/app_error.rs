@@ -14,6 +14,8 @@ pub enum AppError {
     RangeNotSatisfiable(u64),
     /// The server is too low on disk space to accept more data.
     InsufficientStorage(String),
+    /// Too many attempts; try again after this long.
+    TooManyRequests(std::time::Duration),
     /// The database can't be reached: nothing is wrong with the request, try again later.
     ServiceUnavailable(String),
     InternalServerError(String),
@@ -40,6 +42,15 @@ impl IntoResponse for AppError {
                 .header("Content-Range", format!("bytes */{size}"))
                 .body(axum::body::Body::empty())
                 .unwrap_or_else(|_| AppError::internal().into_response());
+        }
+
+        if let AppError::TooManyRequests(wait) = self {
+            let seconds = wait.as_secs().max(1);
+            let mut response = ErrorResponseDto::from(self).into_response();
+            response
+                .headers_mut()
+                .insert(axum::http::header::RETRY_AFTER, seconds.into());
+            return response;
         }
 
         ErrorResponseDto::from(self).into_response()

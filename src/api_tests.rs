@@ -83,6 +83,8 @@ fn build_test_app(
         uploads: Default::default(),
         // Accounts named "admin" (admin@example.com) are admins in tests.
         admin_emails: vec!["admin@example.com".into()],
+        trusted_proxies: Vec::new(),
+        attempts: Default::default(),
     });
 
     let router = build_router(state.clone())
@@ -6190,4 +6192,218 @@ async fn the_server_creates_and_updates_its_tables(pool: PgPool) {
     .unwrap();
     let error = migrate(&pool).await.unwrap_err().to_string();
     assert!(error.contains("99990101000000"), "{error}");
+}
+
+// ---------------------------------------------------------------- sign-in limits
+
+impl TestApp {
+    async fn try_login(&self, email: &str, password: &str) -> TestResponse {
+        let body = json!({"email": email, "password": password});
+        self.request(Method::POST, "/auth/login", None, Some(body), &[])
+            .await
+    }
+}
+
+fn is_too_many(res: &TestResponse) -> bool {
+    if res.status != StatusCode::TOO_MANY_REQUESTS {
+        return false;
+    }
+    let wait: u64 = res.headers["retry-after"]
+        .to_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert!((1..=900).contains(&wait), "{wait}");
+    let body = res.json();
+    assert_eq!(body["status"], 429);
+    assert!(
+        body["message"].as_str().unwrap().contains("minutes"),
+        "{body}"
+    );
+    true
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn guessing_a_password_is_limited_per_email(pool: PgPool) {
+    let app = Arc::new(test_app(pool));
+    let (access, refresh) = app.user("alice").await;
+    app.user("bob").await;
+
+    // All at once: counted before the password is checked, so none slips through.
+    let tries: Vec<_> = (0..14)
+        .map(|n| {
+            let app = app.clone();
+            let email = ["alice@example.com", "ALICE@example.com"][n % 2];
+            tokio::spawn(async move { app.try_login(email, "wrong").await })
+        })
+        .collect();
+    let mut answers = Vec::new();
+    for answer in tries {
+        answers.push(answer.await.unwrap());
+    }
+    assert_eq!(answers.iter().filter(|r| is_too_many(r)).count(), 4);
+    assert!(answers.iter().all(|r| r.status != StatusCode::OK));
+    // Not even with the right password now.
+    assert!(is_too_many(
+        &app.try_login("alice@example.com", "correct horse").await
+    ));
+
+    // Others can sign in, and a device that is signed in notices nothing.
+    assert_eq!(app.login_status("bob@example.com").await, StatusCode::OK);
+    let res = app
+        .request(Method::GET, "/auth/verify", Some(&access), None, &[])
+        .await;
+    assert_eq!(res.status, StatusCode::OK);
+    let mut token = refresh;
+    for _ in 0..40 {
+        token = app.next_token(&token).await;
+    }
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn sign_ins_and_registrations_are_limited_per_visitor(pool: PgPool) {
+    let app = test_app(pool);
+    app.user("alice").await;
+
+    for n in 0..30 {
+        let res = app
+            .try_login(&format!("nobody{n}@example.com"), "wrong")
+            .await;
+        assert_eq!(res.status, StatusCode::UNAUTHORIZED, "{n}");
+    }
+    assert!(is_too_many(
+        &app.try_login("alice@example.com", "correct horse").await
+    ));
+
+    // Counted separately, and every one counts: one was used for alice.
+    for n in 0..29 {
+        let res = app.register(&format!("user{n}"), "correct horse").await;
+        assert_eq!(res.status, StatusCode::OK, "{n}");
+    }
+    assert!(is_too_many(
+        &app.register("one-more", "correct horse").await
+    ));
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn signing_in_correctly_is_not_limited(pool: PgPool) {
+    let app = test_app(pool);
+    app.user("alice").await;
+    for n in 0..35 {
+        let status = app.login_status("alice@example.com").await;
+        assert_eq!(status, StatusCode::OK, "{n}");
+    }
+}
+
+/// "correct horse" as versions before Argon2 stored it.
+const BCRYPT_CORRECT_HORSE: &str = "$2b$12$uJJdLq8oaEzUD7tWlOOMKuMnM6lVEdxo58831uW11id/7EHlgutb6";
+
+async fn stored_password(pool: &PgPool, username: &str) -> String {
+    sqlx::query_scalar("select password from users where username = $1")
+        .bind(username)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn old_passwords_work_and_are_stored_anew(pool: PgPool) {
+    let app = test_app(pool.clone());
+    app.user("alice").await;
+    assert!(stored_password(&pool, "alice")
+        .await
+        .starts_with("$argon2id$"));
+    sqlx::query("update users set password = $1 where username = 'alice'")
+        .bind(BCRYPT_CORRECT_HORSE)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let res = app.try_login("alice@example.com", "wrong").await;
+    assert_eq!(res.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(stored_password(&pool, "alice").await, BCRYPT_CORRECT_HORSE);
+
+    assert_eq!(app.login_status("alice@example.com").await, StatusCode::OK);
+    assert!(stored_password(&pool, "alice")
+        .await
+        .starts_with("$argon2id$"));
+    assert_eq!(app.login_status("alice@example.com").await, StatusCode::OK);
+    let res = app.try_login("alice@example.com", "wrong").await;
+    assert_eq!(res.status, StatusCode::UNAUTHORIZED);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn the_time_taken_does_not_tell_who_has_an_account(pool: PgPool) {
+    let app = test_app(pool.clone());
+    app.user("new").await;
+    app.user("old").await;
+    sqlx::query("update users set password = $1 where username = 'old'")
+        .bind(BCRYPT_CORRECT_HORSE)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    // 1 has no password; the last one has no account.
+    let emails = [
+        "new@example.com",
+        "old@example.com",
+        "superuser@system.com",
+        "nobody@example.com",
+    ];
+    let mut fastest = [std::time::Duration::MAX; 4];
+    for _ in 0..5 {
+        for (email, best) in emails.iter().zip(&mut fastest) {
+            let started = std::time::Instant::now();
+            let res = app.try_login(email, "wrong").await;
+            *best = started.elapsed().min(*best);
+            assert_eq!(res.status, StatusCode::UNAUTHORIZED);
+            assert_eq!(res.json()["message"], "Invalid credentials");
+        }
+    }
+    let (least, most) = (fastest.iter().min().unwrap(), fastest.iter().max().unwrap());
+    assert!(*most < *least * 2, "{fastest:?}");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn only_a_trusted_proxy_says_who_the_visitor_is(pool: PgPool) {
+    let app = test_app(pool.clone());
+    let login = async |router: &Router, n: usize, from: &str| {
+        let body = json!({"email": format!("nobody{n}@example.com"), "password": "wrong"});
+        let request = Request::builder()
+            .method(Method::POST)
+            .uri("/auth/login")
+            .header(header::CONTENT_TYPE, "application/json")
+            .header("x-forwarded-for", from)
+            .body(Body::from(body.to_string()))
+            .unwrap();
+        router.clone().oneshot(request).await.unwrap().status()
+    };
+    let refused = StatusCode::TOO_MANY_REQUESTS;
+
+    // Not trusted: a new made-up address each time doesn't help.
+    for n in 0..30 {
+        let from = format!("203.0.113.{n}");
+        assert_ne!(login(&app.router, n, &from).await, refused);
+    }
+    assert_eq!(login(&app.router, 30, "203.0.113.99").await, refused);
+
+    // Trusted: each visitor has its own count, and their address is what is recorded.
+    let mut state = (*app.state).clone();
+    state.trusted_proxies = vec!["127.0.0.1".parse().unwrap()];
+    state.attempts = Default::default();
+    let proxied = build_router(Arc::new(state))
+        .layer(MockConnectInfo(SocketAddr::from(([127, 0, 0, 1], 4000))));
+    for n in 100..130 {
+        assert_ne!(login(&proxied, n, "198.51.100.1").await, refused);
+    }
+    // What the visitor sent itself, on the left, doesn't count.
+    let forged = login(&proxied, 130, "9.9.9.9, 198.51.100.1").await;
+    assert_eq!(forged, refused);
+    assert_ne!(login(&proxied, 131, "198.51.100.2").await, refused);
+    let recorded: i64 =
+        sqlx::query_scalar("select count(*) from login_activity where ip_address = '198.51.100.1'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(recorded, 30);
 }

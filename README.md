@@ -5,7 +5,7 @@ downloads, media metadata, thumbnails, and video streaming over a JSON API.
 
 ## Features
 
-- **Auth**: registration and login with bcrypt-hashed passwords, JWT access tokens, refresh
+- **Auth**: registration and login with Argon2id-hashed passwords, JWT access tokens, refresh
   tokens, and login activity tracking
 - **Uploads and downloads**: chunked transfers, so large files don't need a single request
 - **Metadata**: EXIF data for photos and ffprobe data for videos
@@ -97,6 +97,19 @@ An email belongs to one account, whatever its letter case. If a database from be
 accounts whose emails differ only in letter case, the server doesn't start. It logs their ids and
 changes nothing: give all but one of them another email (`update users set email = '...' where id =
 ...`), then start it again.
+
+**Limits.** In 15 minutes, 10 wrong passwords are allowed for one account and 30 from one visitor (an
+IP address, or an IPv6 network). After that `/auth/login` answers `429` with `Retry-After`, even for
+the right password. Signing in correctly doesn't use attempts up. Registering is limited the same way
+and counted separately; there, every attempt counts. Devices that are signed in are never limited.
+Counts are kept in memory, so restarting the server clears them.
+
+Behind a reverse proxy, set `TRUSTED_PROXIES` to its address, as the server sees it. Without it the
+server ignores `X-Forwarded-For`, which anyone could make up, so everyone behind the proxy shares one
+limit: one person guessing passwords could then keep all the others from signing in.
+
+**Passwords** are stored as Argon2id hashes. Those stored by older versions, with bcrypt, keep working
+and are replaced at the next sign-in. Older versions of the server can't read the new ones.
 
 **Staying signed in.** Every refresh gives a new refresh token. The old one keeps working until the
 new one is itself used to refresh, so a device that didn't get the answer can ask again. If an app
@@ -277,6 +290,7 @@ Uploaded files are stored under `UPLOAD_DIR` (default `./uploads`).
 | `BACKUP_KEEP_REMOVED_DAYS` | `30` | Days files deleted from the library stay in the backup's `removed/` folder |
 | `PG_DUMP_PATH` | `pg_dump` | The `pg_dump` program to use |
 | `FRONTEND_ORIGIN` | any origin | Comma-separated CORS allow-list |
+| `TRUSTED_PROXIES` | none | Comma-separated IP addresses of reverse proxies whose `X-Forwarded-For` is believed; see Limits above. The server doesn't start if one can't be read |
 | `ADMIN_EMAILS` | none | Comma-separated emails of admin accounts, which can see every account's phone backups (`/admin/backups`) and start integrity scans and backups by hand. Scheduled scans and backups run regardless |
 
 ## Tests

@@ -1,4 +1,3 @@
-use bcrypt::verify;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use sqlx::FromRow;
@@ -18,15 +17,6 @@ pub struct UserModel {
     pub deleted_at: Option<DateTime<Utc>>,
     pub created_by: Option<i32>,
     pub updated_by: Option<i32>,
-}
-
-impl UserModel {
-    pub fn verify_password(&self, password: &str) -> bool {
-        match &self.password {
-            Some(user_password) => verify(password, user_password).unwrap_or(false),
-            None => false,
-        }
-    }
 }
 
 impl Clone for UserModel {

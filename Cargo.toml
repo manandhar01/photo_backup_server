@@ -6,7 +6,6 @@ edition = "2021"
 [dependencies]
 axum = { version = "0.8.1", features = ["multipart"] }
 axum-extra = { version = "0.12.6", features = ["typed-header"] }
-bcrypt = "0.19.3"
 chrono = { version = "0.4.40", features = ["serde"] }
 dotenvy = "0.15.7"
 ffprobe = "0.4.0"
@@ -22,6 +21,7 @@ imageinfo = "0.7.27"
 infer = "0.22.0"
 jsonwebtoken = { version = "12.0.0", default-features = false, features = ["rust_crypto"] }
 kamadak-exif = "0.6.1"
+mainstay = { git = "https://github.com/manandhar01/mainstay", tag = "v0.1.1", features = ["bcrypt", "http"] }
 rand = "0.10.4"
 serde = { version = "1.0.219", features = ["derive"] }
 serde_json = "1.0.140"
@@ -47,3 +47,10 @@ chrono-tz = "0.10.4"
 
 [dev-dependencies]
 tempfile = "3"
+
+# Password checks are slow on purpose, and many times slower without optimisation.
+[profile.dev.package]
+argon2.opt-level = 3
+bcrypt.opt-level = 3
+blake2.opt-level = 3
+blowfish.opt-level = 3

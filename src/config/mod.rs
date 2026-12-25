@@ -152,6 +152,22 @@ pub fn get_admin_emails() -> Vec<String> {
         .collect()
 }
 
+/// The reverse proxies whose `X-Forwarded-For` is believed, from the comma-separated
+/// `TRUSTED_PROXIES`. An entry that isn't an address is an error: ignoring it would quietly make
+/// everyone behind that proxy share one limit.
+pub fn get_trusted_proxies() -> Result<Vec<std::net::IpAddr>, String> {
+    env::var("TRUSTED_PROXIES")
+        .unwrap_or_default()
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| {
+            s.parse()
+                .map_err(|_| "TRUSTED_PROXIES must be IP addresses separated by commas".to_string())
+        })
+        .collect()
+}
+
 pub fn get_frontend_origins() -> Vec<String> {
     env::var("FRONTEND_ORIGIN")
         .unwrap_or_default()

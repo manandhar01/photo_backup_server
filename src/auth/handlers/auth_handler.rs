@@ -1,6 +1,6 @@
 use axum::{
     extract::{ConnectInfo, State},
-    http::StatusCode,
+    http::{HeaderMap, StatusCode},
     Extension, Json,
 };
 use axum_extra::{headers::UserAgent, TypedHeader};
@@ -15,11 +15,10 @@ use crate::auth::{
         LoginActivityDto, LoginRequestDto, LoginResponseDto, RefreshTokenPayloadDto,
         RegisterRequestDto, VerifyTokenResponseDto,
     },
-    services::{LoginActivityService, RefreshTokenService},
+    services::{LoginActivityService, PasswordService, RefreshTokenService},
 };
 use crate::errors::app_error::AppError;
 use crate::user::{dtos::UserResponseDto, models::UserModel, services::UserService};
-use crate::utility::hash::hash_password;
 
 const MIN_PASSWORD_LENGTH: usize = 8;
 
@@ -55,14 +54,18 @@ async fn record_login_activity(pool: &PgPool, activity: LoginActivityDto) {
 
 pub async fn register(
     State(state): State<Arc<AppState>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
     Json(payload): Json<RegisterRequestDto>,
 ) -> Result<Json<UserResponseDto>, AppError> {
     validate_registration(&payload)?;
 
-    let password = payload.password.clone();
-    let hashed_password = tokio::task::spawn_blocking(move || hash_password(&password))
-        .await
-        .map_err(|_| AppError::internal())??;
+    // Every one counts, also those that succeed.
+    let limit = &state.attempts.registration;
+    limit.hit_visitor(state.client_ip(&headers, peer))?;
+    limit.hit_account(&payload.email.trim().to_lowercase())?;
+
+    let hashed_password = PasswordService::hash(&payload.password).await?;
 
     let user = UserService::create_user(
         &state.db,
@@ -81,72 +84,71 @@ pub async fn register(
 
 pub async fn login(
     State(state): State<Arc<AppState>>,
-    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
     user_agent: Option<TypedHeader<UserAgent>>,
     Json(payload): Json<LoginRequestDto>,
 ) -> Result<Json<LoginResponseDto>, AppError> {
-    let mut activity = LoginActivityDto {
-        user_id: None,
-        email: payload.email.clone(),
-        success: false,
-        ip_address: Some(addr.ip().to_string()),
+    let ip = state.client_ip(&headers, peer);
+    let limit = &state.attempts.sign_in;
+
+    limit.hit_visitor(ip)?;
+    let user = match UserService::find_user_by_email(&state.db, &payload.email).await {
+        Ok(user) => user,
+        Err(e) => {
+            limit.undo_visitor(ip);
+            return Err(AppError::unavailable(e));
+        }
+    };
+    // By id, so that no other way to write an email gets more attempts.
+    let account = match &user {
+        Some(user) => format!("id {}", user.id),
+        None => format!("email {}", payload.email.trim().to_lowercase()),
+    };
+    limit.hit_account(&account)?;
+
+    let checked = PasswordService::check(&state.db, user.as_ref(), &payload.password).await;
+    // Only wrong passwords use attempts up.
+    if !matches!(checked, Ok(false)) {
+        limit.undo_visitor(ip);
+        limit.undo_account(&account);
+    }
+    let right = checked?;
+
+    let activity = LoginActivityDto {
+        user_id: user.as_ref().map(|u| u.id),
+        email: payload.email,
+        success: right,
+        ip_address: Some(ip.to_string()),
         user_agent: user_agent.map(|TypedHeader(ua)| ua.to_string()),
     };
-
-    let user = match UserService::find_user_by_email(&state.db, &payload.email).await {
-        Ok(Some(user)) => user,
-        Ok(None) => {
-            record_login_activity(&state.db, activity).await;
-            warn!(
-                "Login failed: email={}, reason=user not found",
-                &payload.email
-            );
-            return Err(AppError::Unauthorized("Invalid credentials".into()));
-        }
-        Err(e) => return Err(AppError::unavailable(e)),
-    };
-
-    activity.user_id = Some(user.id);
-
-    let password = payload.password.clone();
-    let candidate = user.clone();
-    let password_ok = tokio::task::spawn_blocking(move || candidate.verify_password(&password))
-        .await
-        .map_err(|_| AppError::internal())?;
-
-    if !password_ok {
-        record_login_activity(&state.db, activity).await;
-        warn!(
-            "Login failed: email={}, reason=wrong password",
-            &payload.email
-        );
-        return Err(AppError::Unauthorized("Invalid credentials".into()));
-    }
-
-    let response = RefreshTokenService::sign_in(&user)?;
-
-    activity.success = true;
     record_login_activity(&state.db, activity).await;
-    info!(
-        "Login successful: user_id={}, email={}",
-        &user.id, &user.email
-    );
 
-    Ok(Json(response))
+    match user {
+        Some(user) if right => {
+            info!("Login successful: user_id={}", user.id);
+            Ok(Json(RefreshTokenService::sign_in(&user)?))
+        }
+        user => {
+            warn!("Login failed: user_id={:?}", user.map(|u| u.id));
+            Err(AppError::Unauthorized("Invalid credentials".into()))
+        }
+    }
 }
 
 pub async fn refresh_tokens(
     State(state): State<Arc<AppState>>,
     Extension(refresh_token_payload): Extension<RefreshTokenPayloadDto>,
     Extension(user): Extension<UserModel>,
-    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
     user_agent: Option<TypedHeader<UserAgent>>,
 ) -> Result<Json<LoginResponseDto>, AppError> {
     let mut activity = LoginActivityDto {
         user_id: Some(user.id),
         email: user.email.clone(),
         success: false,
-        ip_address: Some(addr.ip().to_string()),
+        ip_address: Some(state.client_ip(&headers, peer).to_string()),
         user_agent: user_agent.map(|TypedHeader(ua)| ua.to_string()),
     };
 
@@ -155,17 +157,14 @@ pub async fn refresh_tokens(
             Ok(response) => response,
             Err(e) => {
                 record_login_activity(&state.db, activity).await;
-                warn!("Token refresh failed: email={}, reason={e:?}", &user.email);
+                warn!("Token refresh failed: user_id={}, reason={e:?}", user.id);
                 return Err(e);
             }
         };
 
     activity.success = true;
     record_login_activity(&state.db, activity).await;
-    info!(
-        "Token refresh successful: user_id={}, email={}",
-        &user.id, &user.email
-    );
+    info!("Token refresh successful: user_id={}", user.id);
 
     Ok(Json(response))
 }

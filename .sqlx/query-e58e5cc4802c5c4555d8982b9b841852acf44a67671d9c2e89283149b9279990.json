@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "update users set password = $3, updated_at = now() where id = $1 and password = $2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int4",
+        "Text",
+        "Varchar"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "e58e5cc4802c5c4555d8982b9b841852acf44a67671d9c2e89283149b9279990"
+}

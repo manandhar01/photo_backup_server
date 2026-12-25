@@ -54,6 +54,35 @@ impl UserService {
         .await
     }
 
+    /// Whether an account still has a password stored by a version that used bcrypt.
+    pub async fn any_bcrypt_password(pool: &PgPool) -> sqlx::Result<bool> {
+        sqlx::query_scalar!(
+            r#"select exists(
+                   select 1 from users where deleted_at is null and password like '$2%'
+               ) as "any!""#
+        )
+        .fetch_one(pool)
+        .await
+    }
+
+    /// Stores `new` in place of `old`. Returns false if the password was changed meanwhile.
+    pub async fn replace_password(
+        pool: &PgPool,
+        user_id: i32,
+        old: &str,
+        new: &str,
+    ) -> sqlx::Result<bool> {
+        let result = sqlx::query!(
+            r#"update users set password = $3, updated_at = now() where id = $1 and password = $2"#,
+            user_id,
+            old,
+            new
+        )
+        .execute(pool)
+        .await?;
+        Ok(result.rows_affected() == 1)
+    }
+
     /// Whose upload folder `uuid` names, deleted accounts included.
     pub async fn find_owner(pool: &PgPool, uuid: uuid::Uuid) -> sqlx::Result<Option<UserModel>> {
         sqlx::query_as!(UserModel, r#"select * from users where uuid = $1"#, uuid)
