@@ -19,7 +19,13 @@ mod user;
 mod utility;
 mod workers;
 
-use crate::{app::create_app, config::Settings, utility::request_limits};
+use crate::{
+    app::{connect, create_app},
+    config::Settings,
+    errors::app_error::AppError,
+    storage::services::{Folder, FolderService},
+    utility::request_limits,
+};
 
 /// How long an idle connection is kept, and a request's headers may take. Longer than reverse
 /// proxies keep theirs (up to 2 minutes), so they never send on one that is being closed.
@@ -57,6 +63,12 @@ fn main() -> ExitCode {
 
 async fn run() -> Result<(), String> {
     let settings = Settings::from_env()?;
+    let arguments: Vec<String> = std::env::args().skip(1).collect();
+    if !arguments.is_empty() {
+        return accept_folder(&settings, &arguments)
+            .await
+            .map_err(|e| format!("{e}. Nothing was changed"));
+    }
     let port = settings.port;
     let stop = Stop::on_signal().map_err(|e| e.to_string())?;
     let (app, state) = tokio::select! {
@@ -85,4 +97,25 @@ async fn run() -> Result<(), String> {
         workers.stop(UNFINISHED_WORK),
     );
     served.map_err(|e| e.to_string())
+}
+
+/// `accept-folder uploads` or `accept-folder backups`: the owner says that the disk mounted there
+/// now is the right one.
+async fn accept_folder(settings: &Settings, arguments: &[String]) -> Result<(), String> {
+    let folder = match arguments {
+        [command, name] if command == "accept-folder" => Folder::from_name(name),
+        _ => None,
+    };
+    let folder = folder.ok_or("unknown arguments. There is only: accept-folder uploads|backups")?;
+    let dir = match folder {
+        Folder::Uploads => &settings.upload_dir,
+        Folder::Backups => &settings.backup.as_ref().ok_or("BACKUP_DIR is not set")?.dir,
+    };
+    let pool = connect(settings).await?;
+    FolderService::accept(&pool, folder, dir)
+        .await
+        .map_err(|e| match e {
+            AppError::BadRequest(reason) | AppError::ServiceUnavailable(reason) => reason,
+            e => format!("{e:?}"),
+        })
 }

@@ -23,6 +23,7 @@ use crate::media::{
     models::MediaModel,
     services::{FileService, MediaMetadataService, VideoService},
 };
+use crate::storage::services::{Folder, FolderService};
 use crate::user::models::UserModel;
 use crate::utility::program;
 
@@ -228,6 +229,7 @@ impl PlaybackService {
                 tracing::debug!("Original of video {} is missing; trying later", media.id);
                 continue;
             }
+            let disk = FolderService::check(pool, Folder::Uploads, upload_dir).await?;
             let user = sqlx::query_as!(
                 UserModel,
                 r#"select * from users where id = $1"#,
@@ -240,6 +242,8 @@ impl PlaybackService {
             if playback == PLAYBACK_FAILED && program::is_stopping(stop).await {
                 return Ok(checked);
             }
+            // A failure without the disk says nothing about the video.
+            disk.check().await?;
             let updated = sqlx::query!(
                 r#"update media_metadata set playback = $2, updated_at = now()
                    where media_id = $1 and deleted_at is null

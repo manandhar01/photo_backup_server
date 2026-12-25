@@ -6,6 +6,7 @@ use exif::{Exif, In, Tag, Value};
 
 use crate::errors::app_error::AppError;
 use crate::media::enums::media_type_enum::MediaTypeEnum;
+use crate::storage::services::{Folder, FolderService};
 
 /// Where a photo or video was taken, in decimal degrees.
 pub type Location = (f64, f64);
@@ -112,7 +113,7 @@ impl LocationService {
     /// are skipped, so it is cheap to run on every start.
     ///
     /// Returns how many items were checked.
-    pub async fn backfill(pool: &sqlx::PgPool) -> Result<usize, AppError> {
+    pub async fn backfill(pool: &sqlx::PgPool, upload_dir: &Path) -> Result<usize, AppError> {
         let pending = sqlx::query!(
             r#"select b.id, a.filepath, a.media_type
                from media a
@@ -123,10 +124,16 @@ impl LocationService {
         .fetch_all(pool)
         .await?;
 
+        if pending.is_empty() {
+            return Ok(0);
+        }
+        let disk = FolderService::check(pool, Folder::Uploads, upload_dir).await?;
         let mut checked = 0;
         for row in pending {
             let media_type = MediaTypeEnum::from(row.media_type);
             let location = Self::read_file(Path::new(&row.filepath), &media_type).await?;
+            // Nothing found on a missing disk says nothing about the photo.
+            disk.check().await?;
 
             sqlx::query!(
                 r#"update media_metadata

@@ -333,8 +333,10 @@ impl TrashService {
         .into_iter()
         .collect();
 
+        let disk = state.check_uploads().await?;
         let mut done = Vec::new();
         for media in deleted {
+            disk.check().await?;
             if in_use.contains(&media.id)
                 || Self::remove_files_of(state, &users[&media.user_id], media).await
             {
@@ -342,6 +344,8 @@ impl TrashService {
             }
         }
         drop(not_being_stored);
+        // Otherwise they may only have looked gone.
+        disk.check().await?;
 
         sqlx::query!(
             r#"delete from files_to_remove where media_id = any($1)"#,

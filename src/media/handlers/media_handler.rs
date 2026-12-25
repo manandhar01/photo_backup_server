@@ -106,6 +106,7 @@ pub async fn get_thumbnail(
     .map_err(|_| AppError::internal())?;
 
     if !exists || lossless {
+        state.check_uploads().await?;
         let metadata = optional_metadata(&state, media.id).await?;
         let made = ThumbnailService::generate(&media, &metadata, thumbnail_path.clone()).await;
         match made {
@@ -154,6 +155,7 @@ pub async fn get_preview(
         FileService::preview_path(&state.upload_dir, &user, &media.filename, media.rotation)?;
 
     if !fs::try_exists(&preview_path).await? {
+        state.check_uploads().await?;
         PhotoService::generate_photo_preview(
             &media.filepath,
             preview_path.clone(),
@@ -325,6 +327,7 @@ pub async fn rotate_media(
         return Err(AppError::BadRequest("Only photos can be rotated".into()));
     }
 
+    state.check_uploads().await?;
     let rotation = MediaService::rotate(&state.db, id, user.id, payload.by)
         .await?
         .ok_or_else(|| AppError::NotFound("Media not found".into()))?;

@@ -1,0 +1,38 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "select u.uuid, m.filename from media m\n               join users u on u.id = m.user_id\n               where m.deleted_at is null\n               order by m.id desc",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "uuid",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "users",
+            "name": "uuid"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "filename",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "media",
+            "name": "filename"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "49b83106bd41a46522f55f9f48156b650f17e6477c92d10be6144c4145366a4f"
+}

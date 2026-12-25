@@ -6,6 +6,7 @@ How to start it is in the [README](../README.md#start-it).
 - [Accounts](#accounts)
 - [Reverse proxy](#reverse-proxy)
 - [Backups](#backups) and [restoring](#restoring)
+- [Disks](#disks): when one is missing or replaced
 - [Integrity scans](#integrity-scans)
 - [Updating](#updating), [stopping](#stopping) and [monitoring](#monitoring)
 
@@ -95,6 +96,8 @@ If `UPLOAD_DIR` is missing, empty, or has lost more than half its files since th
 backup changes nothing and fails: that's what a disk that isn't mounted looks like. The web app's
 Storage page shows the last backup, and warns when none has succeeded for twice the interval.
 
+If the disk behind either folder isn't mounted, the backup fails and says so; see [Disks](#disks).
+
 ## Restoring
 
 These steps are also in `RESTORE.txt` in every backup. `HOST`, `PORT`, `USER` and the database's name
@@ -109,14 +112,53 @@ are those in `DATABASE_URL`.
    rsync -a BACKUP_DIR/files/ UPLOAD_DIR/
    ```
 
+   `rsync` also copies the hidden marker file that the server knows the folder by; `cp files/*` would
+   leave it out.
 3. Start the server and run **Check now** on the Storage page. It confirms that every file is back and
    intact.
+
+If the log says that a folder isn't the one this server uses, for example after restoring an older copy
+of the database or with a new `BACKUP_DIR`, see [Disks](#disks).
 
 Both PostgreSQL commands ask for the password if one is needed. Don't pass them `DATABASE_URL` itself:
 they refuse some addresses the server accepts, and other users of the machine could read the password.
 
 On an older PostgreSQL than the one backed up, `pg_restore` may report `unrecognized configuration
 parameter` and exit with an error. The data is restored all the same. Any other error is real.
+
+## Disks
+
+A disk that isn't mounted usually leaves its empty mount folder behind, on the system disk. So that
+nothing is written there by mistake, the server keeps a small hidden file in each folder
+(`.photo-backup-uploads` in `UPLOAD_DIR`, `.photo-backup-backups` in `BACKUP_DIR`) and records in the
+database what is in it. Don't delete them, and copy them along when you move a folder.
+
+It makes them by itself, on a new server and on one that didn't have them yet. It doesn't if the
+library has photos and none of their files are in `UPLOAD_DIR`, or if there have been backups and
+none are in `BACKUP_DIR`.
+
+While the file is missing, or belongs to another disk:
+
+- uploads are refused with `503`, and clients keep their photos to send them later
+- backups and integrity scans fail and say why
+- nothing is removed: deleted photos leave the disk once it is back
+- everyone stays signed in, and the log says which folder it is
+
+Once the disk is back, everything goes on without a restart.
+
+**If a disk is replaced,** copy the files over first, from the old disk or from the backup:
+`rsync -a BACKUP_DIR/files/ UPLOAD_DIR/`. The marker comes with them, and there is nothing else to do.
+
+**To use a new, empty disk,** or another `BACKUP_DIR`, mount it, make sure that it really is mounted
+(`df -h` on the folder), and run the server's program once with the same settings:
+
+```bash
+photo_backup_server accept-folder uploads    # or: backups
+```
+
+A running server takes it from there. Photos that were only on the old disk stay listed but can't be
+opened. The phone app doesn't send them again by itself, because it has them marked as backed up. So
+restore from the backup if there is one.
 
 ## Integrity scans
 

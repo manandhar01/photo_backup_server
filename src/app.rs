@@ -24,6 +24,7 @@ use crate::errors::app_error::AppError;
 use crate::media::routes::{media_file_routes, media_routes};
 use crate::media::services::{DateQueue, PlaybackQueue, UploadFinisher};
 use crate::storage::routes::storage_routes;
+use crate::storage::services::{Folder, FolderService, Mark};
 use crate::test::routes::test_routes;
 use crate::user::{models::UserModel, routes::user_routes};
 use crate::utility::request_limits::{self, ANSWER_WITHIN, LONGEST_PAUSE};
@@ -94,6 +95,13 @@ impl AppState {
     }
 }
 
+impl AppState {
+    /// Before anything is written to or removed from `upload_dir`: is its disk there?
+    pub async fn check_uploads(&self) -> Result<Mark, AppError> {
+        FolderService::check(&self.db, Folder::Uploads, &self.upload_dir).await
+    }
+}
+
 /// Brings the database up to date, creating the tables in an empty one. The same as
 /// `sqlx migrate run`, and it carries on where that left off. Refuses a database that a newer
 /// version of the server has already changed.
@@ -101,8 +109,8 @@ pub async fn migrate(pool: &sqlx::PgPool) -> Result<(), sqlx::migrate::MigrateEr
     sqlx::migrate!().run(pool).await
 }
 
-/// Connects to the database, brings it up to date and builds the router.
-pub async fn create_app(settings: Settings, stop: Stop) -> Result<(Router, Arc<AppState>), String> {
+/// Connects to the database and brings it up to date.
+pub async fn connect(settings: &Settings) -> Result<sqlx::PgPool, String> {
     let pool = PgPoolOptions::new()
         .max_connections(10)
         // The default, 30 s, is as long as the phone app waits: it would never get the answer.
@@ -114,7 +122,12 @@ pub async fn create_app(settings: Settings, stop: Stop) -> Result<(Router, Arc<A
     migrate(&pool)
         .await
         .map_err(|e| format!("can't update the database: {e}"))?;
+    Ok(pool)
+}
 
+/// Connects to the database, brings it up to date and builds the router.
+pub async fn create_app(settings: Settings, stop: Stop) -> Result<(Router, Arc<AppState>), String> {
+    let pool = connect(&settings).await?;
     let state = Arc::new(AppState {
         db: pool,
         tokens: settings.tokens,

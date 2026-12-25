@@ -18,7 +18,10 @@ pub async fn get_storage_status(
     State(state): State<Arc<AppState>>,
     Extension(user): Extension<UserModel>,
 ) -> Result<Json<StorageStatusDto>, AppError> {
+    // Without its disk, the numbers would be the system disk's.
+    let there = state.check_uploads().await.is_ok();
     let disk = match DiskService::usage(&state.upload_dir) {
+        _ if !there => None,
         Ok(usage) => Some(DiskStatusDto {
             total_bytes: usage.total_bytes,
             available_bytes: usage.available_bytes,

@@ -63,6 +63,9 @@ working. Read how both clients use a route before changing what it answers.
   stops, so it must be able to start over from anywhere. The whole stop takes under 10 seconds.
 - **Other programs** (`ffmpeg`, `pg_dump`): run them with `utility::program::output`, so they end
   with the server. One cut off by a stop says nothing about the file; don't record it as failed.
+- **A disk may not be mounted:** call `state.check_uploads()` (for `BACKUP_DIR`,
+  `FolderService::check`) before writing or removing files there, and before recording that a file is
+  missing.
 - **Files that must survive a power cut:** write them with `utility::durable`. Make others under a
   `.part` name and rename them, so that nobody sees half a file.
 - **Blocking work** (files, hashing, images) goes in `spawn_blocking`.

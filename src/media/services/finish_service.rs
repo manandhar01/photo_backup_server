@@ -376,6 +376,7 @@ impl FinishService {
     /// Stores the upload in `dir`, then deletes its chunks. Safe to run again after stopping
     /// at any point.
     async fn store(state: &AppState, user: &UserModel, dir: &Path) -> FinishResult {
+        state.check_uploads().await?;
         let note = match fs::read(dir.join(NOTE)).await {
             Ok(note) => note,
             // Another request has just finished it; not an error worth logging.
@@ -608,6 +609,8 @@ impl FinishService {
             IntegrityService::check_file(stored.clone(), metadata.size, metadata.hash.clone())
                 .await;
         if let Some(problem) = &problem {
+            // It may only look missing.
+            state.check_uploads().await?;
             tracing::warn!(
                 "Repairing media {media_id} from a re-upload: {}",
                 problem.detail
@@ -672,6 +675,9 @@ impl FinishService {
         media: &MediaModel,
         metadata: &MediaMetadataModel,
     ) {
+        if state.check_uploads().await.is_err() {
+            return;
+        }
         let paths = FileService::thumbnail_path(&state.upload_dir, user, &media.filename).and_then(
             |thumbnail| {
                 FileService::preview_path(&state.upload_dir, user, &media.filename, 0)
@@ -803,8 +809,13 @@ impl FinishService {
     /// Finishes what earlier requests, or a stopped server, left complete: now, and then as
     /// each upload's next try is due. Never ends.
     pub async fn finish_all_leftovers(state: Arc<AppState>) -> Result<(), AppError> {
-        Self::recover_old_folders(&state.upload_dir).await;
+        let mut recovered = false;
         loop {
+            // The disk may come back later.
+            if !recovered && state.check_uploads().await.is_ok() {
+                Self::recover_old_folders(&state.upload_dir).await;
+                recovered = true;
+            }
             match Self::finish_leftovers(&state, SETTLED).await {
                 Ok(0) => {}
                 Ok(n) => tracing::info!("Finished {n} upload(s) left complete"),
@@ -817,6 +828,7 @@ impl FinishService {
     /// Finishes every complete upload whose next try is due; returns how many. `settled`: how
     /// long one nobody has started finishing must have been left alone.
     pub async fn finish_leftovers(state: &AppState, settled: Duration) -> Result<usize, AppError> {
+        state.check_uploads().await?;
         let mut finished = 0;
         for (user_uuid, dir) in Self::upload_folders(&state.upload_dir).await? {
             let name = dir.file_name().unwrap_or_default().to_string_lossy();

@@ -357,6 +357,7 @@ fn png_bytes() -> Vec<u8> {
     out.into_inner()
 }
 
+/// Without the server's own marker files.
 fn files_under(dir: &Path) -> Vec<std::path::PathBuf> {
     let mut found = Vec::new();
     if let Ok(entries) = std::fs::read_dir(dir) {
@@ -364,7 +365,7 @@ fn files_under(dir: &Path) -> Vec<std::path::PathBuf> {
             let path = entry.path();
             if path.is_dir() {
                 found.extend(files_under(&path));
-            } else {
+            } else if !path.ends_with(UPLOADS_MARKER) && !path.ends_with(BACKUP_MARKER) {
                 found.push(path);
             }
         }
@@ -2994,6 +2995,11 @@ async fn backup_reports_when_it_is_off_or_failing(pool: PgPool) {
         .await;
     assert_eq!(res.status, StatusCode::BAD_REQUEST);
 
+    // Another server, with another folder.
+    sqlx::query("delete from storage_folders")
+        .execute(&pool)
+        .await
+        .unwrap();
     // A broken pg_dump fails the run with a readable reason, and nothing is copied.
     let backup_dir = tempfile::tempdir().unwrap();
     let dir = backup_dir.path().to_path_buf();
@@ -3993,13 +3999,13 @@ async fn places_reads_locations_and_filters_by_area(pool: PgPool) {
     .await
     .unwrap();
     assert!(points(alice.clone(), json!({})).await.is_empty());
-    let checked = crate::media::services::LocationService::backfill(&pool)
+    let checked = crate::media::services::LocationService::backfill(&pool, app.upload_dir.path())
         .await
         .unwrap();
     assert_eq!(checked, if videos { 6 } else { 4 });
     assert_eq!(points(alice.clone(), json!({})).await.len(), all.len());
     assert_eq!(
-        crate::media::services::LocationService::backfill(&pool)
+        crate::media::services::LocationService::backfill(&pool, app.upload_dir.path())
             .await
             .unwrap(),
         0,
@@ -5854,12 +5860,15 @@ async fn re_reading_dates_never_drops_a_known_one(pool: PgPool) {
 
 /// `temp/` of the only user with a folder.
 fn temp_dir(app: &TestApp) -> std::path::PathBuf {
-    let user = std::fs::read_dir(app.upload_dir.path())
+    user_folder(app).join("temp")
+}
+
+fn user_folder(app: &TestApp) -> std::path::PathBuf {
+    std::fs::read_dir(app.upload_dir.path())
         .unwrap()
-        .next()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| path.is_dir())
         .unwrap()
-        .unwrap();
-    user.path().join("temp")
 }
 
 /// Makes every new row of `table` fail, as a broken database would.
@@ -6937,17 +6946,17 @@ async fn files_left_by_a_cut_off_deletion_are_removed_later(pool: PgPool) {
     .unwrap();
 
     // The disk isn't mounted: nothing is crossed off.
-    let (root, away) = (app.upload_dir.path(), tempfile::tempdir().unwrap());
-    let folder = std::fs::read_dir(root).unwrap().next().unwrap().unwrap();
+    let root = app.upload_dir.path();
+    let (folder, away) = (user_folder(&app), tempfile::tempdir().unwrap());
     let elsewhere = away.path().join("folder");
     let gone = app.stored_path(cut_off as i64).await;
-    std::fs::rename(folder.path(), &elsewhere).unwrap();
+    std::fs::rename(&folder, &elsewhere).unwrap();
     let done = TrashService::remove_leftover_files(&app.state)
         .await
         .unwrap();
     assert_eq!(done, 1, "only the one that is in use, and so stays");
     assert_eq!(listed().await, [cut_off]);
-    std::fs::rename(&elsewhere, folder.path()).unwrap();
+    std::fs::rename(&elsewhere, &folder).unwrap();
 
     let done = TrashService::remove_leftover_files(&app.state)
         .await
@@ -6968,4 +6977,337 @@ async fn files_left_by_a_cut_off_deletion_are_removed_later(pool: PgPool) {
     assert_eq!(res.json()["deleted"], 1);
     assert!(listed().await.is_empty());
     assert_eq!(stored_media_files(root).len(), 2);
+}
+
+/// Puts an empty folder in place of `dir`, like a mount folder without its disk, and later the
+/// disk back. What was written meanwhile is what would have landed on the system disk.
+struct Unplugged {
+    dir: std::path::PathBuf,
+    disk: std::path::PathBuf,
+}
+
+impl Unplugged {
+    fn new(dir: &Path) -> Self {
+        let disk = dir.with_extension("disk");
+        std::fs::rename(dir, &disk).unwrap();
+        std::fs::create_dir(dir).unwrap();
+        Unplugged {
+            dir: dir.to_path_buf(),
+            disk,
+        }
+    }
+
+    fn written(&self) -> usize {
+        std::fs::read_dir(&self.dir).unwrap().count()
+    }
+
+    fn plug_in(self) {
+        std::fs::remove_dir_all(&self.dir).unwrap();
+        std::fs::rename(&self.disk, &self.dir).unwrap();
+    }
+}
+
+/// A `pg_dump` that writes a small file.
+fn quick_dump(dir: &Path) -> String {
+    use std::os::unix::fs::PermissionsExt;
+    let program = dir.join("quick_dump");
+    std::fs::write(
+        &program,
+        "#!/bin/sh\nwhile [ $# -gt 0 ]; do [ \"$1\" = --file ] && echo dump > \"$2\"; shift; done\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    program.to_string_lossy().into_owned()
+}
+
+const UPLOADS_MARKER: &str = ".photo-backup-uploads";
+const BACKUP_MARKER: &str = ".photo-backup-backups";
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_new_install_sets_its_folders_up(pool: PgPool) {
+    let outside = tempfile::tempdir().unwrap();
+    let backups = outside.path().join("not/there/yet");
+    let program = quick_dump(outside.path());
+    let make = |_: &Path| backup_config(&backups, database_url_for("unused"), &program);
+    let app = build_test_app(pool, 0, Some(&make));
+    let workers = crate::workers::start(&app.state).await;
+    app.state.stop.stop();
+    workers.stop(std::time::Duration::from_secs(3)).await;
+
+    assert!(app.upload_dir.path().join(UPLOADS_MARKER).exists());
+    assert!(backups.join(BACKUP_MARKER).exists());
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_missing_disk_refuses_uploads_until_it_is_back(pool: PgPool) {
+    let app = test_app(pool.clone());
+    let (alice, _) = app.user("alice").await;
+    let first = app.upload_one(&alice, "a.png", &png_variant(1)).await;
+    assert!(first["media_id"].is_i64(), "{first}");
+    // Two chunks, the second of which comes while the disk is away.
+    let movie = png_variant(2);
+    let (head, tail) = movie.split_at(movie.len() / 2);
+    let res = app.upload_chunk(&alice, "b.png", 0, 2, head).await;
+    assert_eq!(res.status, StatusCode::OK);
+
+    let away = Unplugged::new(app.upload_dir.path());
+    for (name, number, total, data) in [
+        ("c.png", 0, 1, png_variant(3)),
+        ("b.png", 1, 2, tail.to_vec()),
+    ] {
+        let res = app.upload_chunk(&alice, name, number, total, &data).await;
+        assert_eq!(res.status, StatusCode::SERVICE_UNAVAILABLE, "{name}");
+        let body = res.json();
+        assert_eq!(body["status"], 503, "{body}");
+        assert!(body["media_id"].is_null(), "{body}");
+    }
+    assert_eq!(away.written(), 0, "nothing on the system disk");
+
+    away.plug_in();
+    let res = app.upload_chunk(&alice, "b.png", 1, 2, tail).await;
+    assert!(res.json()["media_id"].is_i64(), "{:?}", res.json());
+    let third = app.upload_one(&alice, "c.png", &png_variant(3)).await;
+    assert!(third["media_id"].is_i64(), "{third}");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_disk_missing_at_start_is_not_set_up_again(pool: PgPool) {
+    let app = test_app(pool.clone());
+    let (alice, _) = app.user("alice").await;
+    app.upload_one(&alice, "a.png", &png_variant(1)).await;
+
+    let away = Unplugged::new(app.upload_dir.path());
+    let workers = crate::workers::start(&app.state).await;
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    app.state.stop.stop();
+    workers.stop(std::time::Duration::from_secs(3)).await;
+    assert_eq!(away.written(), 0);
+    away.plug_in();
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_missing_disk_changes_nothing_in_the_library(pool: PgPool) {
+    use crate::media::services::{LocationService, SimilarService, TrashService};
+
+    let app = test_app(pool.clone());
+    let (alice, _) = app.user("alice").await;
+    let keep = app.upload_one(&alice, "a.png", &png_variant(1)).await["media_id"].clone();
+    let delete = app.upload_one(&alice, "b.png", &png_variant(2)).await["media_id"].clone();
+    let status = app.scan(&alice).await;
+    assert_eq!(status["scan"]["last"]["status"], "completed", "{status}");
+    sqlx::query(
+        "update media_metadata set location_checked_at = null, dhash_checked_at = null, dhash = null",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let deleted_file = app.stored_path(delete.as_i64().unwrap()).await;
+
+    let away = Unplugged::new(app.upload_dir.path());
+    // The user's folder on the system disk, from before there were markers.
+    std::fs::create_dir(
+        app.upload_dir
+            .path()
+            .join(deleted_file.parent().unwrap().file_name().unwrap()),
+    )
+    .unwrap();
+
+    let status = app.scan(&alice).await;
+    assert_eq!(status["scan"]["last"]["status"], "failed", "{status}");
+    assert_eq!(status["issues"]["missing"], 0, "{status}");
+    assert!(status["disk"].is_null(), "{status}");
+    assert!(
+        LocationService::backfill(&pool, app.upload_dir.path())
+            .await
+            .is_err()
+    );
+    assert!(
+        SimilarService::backfill(&pool, app.upload_dir.path())
+            .await
+            .is_err()
+    );
+    for uri in [
+        format!("/media/{delete}"),
+        format!("/media/{delete}/permanent"),
+    ] {
+        assert_eq!(
+            app.status(Method::DELETE, &uri, &alice).await,
+            StatusCode::NO_CONTENT
+        );
+    }
+    assert!(
+        TrashService::remove_leftover_files(&app.state)
+            .await
+            .is_err()
+    );
+    let res = app
+        .json(
+            Method::POST,
+            &format!("/media/{keep}/rotate"),
+            &alice,
+            Some(json!({"by": 90})),
+        )
+        .await;
+    assert_eq!(res.status, StatusCode::SERVICE_UNAVAILABLE);
+
+    away.plug_in();
+    assert!(deleted_file.exists());
+    assert_eq!(
+        TrashService::remove_leftover_files(&app.state)
+            .await
+            .unwrap(),
+        1
+    );
+    assert!(!deleted_file.exists());
+    assert_eq!(
+        LocationService::backfill(&pool, app.upload_dir.path())
+            .await
+            .unwrap(),
+        1
+    );
+    assert_eq!(
+        SimilarService::backfill(&pool, app.upload_dir.path())
+            .await
+            .unwrap(),
+        1
+    );
+    let status = app.scan(&alice).await;
+    assert_eq!(status["scan"]["last"]["status"], "completed", "{status}");
+    assert_eq!(
+        status["issues"]["orphan"], 0,
+        "the marker is no orphan: {status}"
+    );
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_backup_fails_while_a_disk_is_missing(pool: PgPool) {
+    let outside = tempfile::tempdir().unwrap();
+    let backups = outside.path().join("backups");
+    let program = quick_dump(outside.path());
+    let make = |_: &Path| backup_config(&backups, database_url_for("unused"), &program);
+    let app = build_test_app(pool, 0, Some(&make));
+    let (alice, _) = app.user("alice").await;
+    app.upload_one(&alice, "a.png", &png_variant(1)).await;
+    let status = app.backup(&alice).await;
+    assert_eq!(status["backup"]["last"]["status"], "completed", "{status}");
+
+    for dir in [backups.as_path(), app.upload_dir.path()] {
+        let away = Unplugged::new(dir);
+        let status = app.backup(&alice).await;
+        let last = &status["backup"]["last"];
+        assert_eq!(last["status"], "failed", "{status}");
+        let error = last["error"].as_str().unwrap();
+        assert!(error.contains("disk") && !error.contains('/'), "{error}");
+        assert_eq!(away.written(), 0);
+        away.plug_in();
+    }
+    let dumps = || std::fs::read_dir(backups.join("db")).unwrap().count();
+    assert_eq!(dumps(), 1, "the failed ones changed nothing");
+    let status = app.backup(&alice).await;
+    assert_eq!(status["backup"]["last"]["status"], "completed", "{status}");
+    assert_eq!(dumps(), 2);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn an_existing_install_gets_its_markers_only_on_the_right_disk(pool: PgPool) {
+    let outside = tempfile::tempdir().unwrap();
+    let backups = outside.path().join("backups");
+    let program = quick_dump(outside.path());
+    let make = |_: &Path| backup_config(&backups, database_url_for("unused"), &program);
+    let app = build_test_app(pool.clone(), 0, Some(&make));
+    let (alice, _) = app.user("alice").await;
+    app.upload_one(&alice, "a.png", &png_variant(1)).await;
+    app.backup(&alice).await;
+    // As an older version left it.
+    sqlx::query("delete from storage_folders")
+        .execute(&pool)
+        .await
+        .unwrap();
+    std::fs::remove_file(app.upload_dir.path().join(UPLOADS_MARKER)).unwrap();
+    std::fs::remove_file(backups.join(BACKUP_MARKER)).unwrap();
+
+    // Updated while the disks weren't there.
+    let (uploads_away, backups_away) = (
+        Unplugged::new(app.upload_dir.path()),
+        Unplugged::new(&backups),
+    );
+    let res = app
+        .upload_chunk(&alice, "b.png", 0, 1, &png_variant(2))
+        .await;
+    assert_eq!(res.status, StatusCode::SERVICE_UNAVAILABLE);
+    let status = app.backup(&alice).await;
+    assert_eq!(status["backup"]["last"]["status"], "failed", "{status}");
+    uploads_away.plug_in();
+    let status = app.backup(&alice).await;
+    assert_eq!(status["backup"]["last"]["status"], "failed", "{status}");
+    assert_eq!(backups_away.written(), 0);
+    backups_away.plug_in();
+
+    let second = app.upload_one(&alice, "b.png", &png_variant(2)).await;
+    assert!(second["media_id"].is_i64(), "{second}");
+    let status = app.backup(&alice).await;
+    assert_eq!(status["backup"]["last"]["status"], "completed", "{status}");
+    assert!(app.upload_dir.path().join(UPLOADS_MARKER).exists());
+    assert!(backups.join(BACKUP_MARKER).exists());
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_restored_install_works_without_more_steps(pool: PgPool) {
+    let outside = tempfile::tempdir().unwrap();
+    let backups = outside.path().join("backups");
+    let program = quick_dump(outside.path());
+    let make = |_: &Path| backup_config(&backups, database_url_for("unused"), &program);
+    let app = build_test_app(pool, 0, Some(&make));
+    let (alice, _) = app.user("alice").await;
+    app.upload_one(&alice, "a.png", &png_variant(1)).await;
+    app.backup(&alice).await;
+
+    // A new disk, filled the way the restore steps say. The database is the one backed up.
+    let away = Unplugged::new(app.upload_dir.path());
+    let copied = std::process::Command::new("cp")
+        .arg("-Rp")
+        .arg(format!("{}/.", backups.join("files").display()))
+        .arg(app.upload_dir.path())
+        .status()
+        .unwrap();
+    assert!(copied.success());
+    let second = app.upload_one(&alice, "b.png", &png_variant(2)).await;
+    assert!(second["media_id"].is_i64(), "{second}");
+    let status = app.scan(&alice).await;
+    assert_eq!(status["issues"]["missing"], 0, "{status}");
+    let status = app.backup(&alice).await;
+    assert_eq!(status["backup"]["last"]["status"], "completed", "{status}");
+    away.plug_in();
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_new_disk_can_be_accepted_on_purpose(pool: PgPool) {
+    use crate::storage::services::{Folder, FolderService};
+
+    let app = test_app(pool.clone());
+    let (alice, _) = app.user("alice").await;
+    app.upload_one(&alice, "a.png", &png_variant(1)).await;
+    let dir = app.upload_dir.path();
+
+    let nowhere = dir.join("not/there");
+    assert!(
+        FolderService::accept(&pool, Folder::Uploads, &nowhere)
+            .await
+            .is_err()
+    );
+
+    let old = Unplugged::new(dir);
+    FolderService::accept(&pool, Folder::Uploads, dir)
+        .await
+        .unwrap();
+    // The running server takes it from here, without a restart.
+    let res = app.upload_one(&alice, "b.png", &png_variant(2)).await;
+    assert!(res["media_id"].is_i64(), "{res}");
+
+    // The old disk is no longer the right one.
+    old.plug_in();
+    let res = app
+        .upload_chunk(&alice, "c.png", 0, 1, &png_variant(3))
+        .await;
+    assert_eq!(res.status, StatusCode::SERVICE_UNAVAILABLE);
 }

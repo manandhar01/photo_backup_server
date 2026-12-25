@@ -18,7 +18,8 @@ instead. Callers only see their own media, albums and account; anything else is 
 
 **`401` and `503`.** On a route that needs a token, `401` means that the token is bad or ended, or the account deleted. When the
 server can't reach its database it answers `503`: clients should keep their tokens and try again
-later.
+later. `POST /media` also answers `503` while the server's photo disk isn't connected: keep the photo
+and send it again later.
 
 **Errors** are JSON: `{"message": "name is required", "status": 422, "code": "FORM_ERROR"}`. `message`
 is for people and may change; programs should use the status or `code`. Only `416` has no body.

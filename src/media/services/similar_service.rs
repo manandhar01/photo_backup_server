@@ -12,6 +12,7 @@ use crate::media::{
     models::MediaModel,
     services::{FileService, MediaMetadataService, MediaService, PhotoService, ThumbnailService},
 };
+use crate::storage::services::{Folder, FolderService};
 use crate::user::models::UserModel;
 
 /// Default and largest allowed `max_distance`.
@@ -111,6 +112,10 @@ impl SimilarService {
         .fetch_all(pool)
         .await?;
 
+        if pending.is_empty() {
+            return Ok(0);
+        }
+        let disk = FolderService::check(pool, Folder::Uploads, upload_dir).await?;
         let mut checked = 0;
         for media in pending {
             let Some(user) = users.iter().find(|u| u.id == media.user_id) else {
@@ -121,6 +126,7 @@ impl SimilarService {
                 continue;
             };
             if !tokio::fs::try_exists(&thumbnail).await.unwrap_or(false) {
+                disk.check().await?;
                 let metadata = MediaMetadataService::get_metadata_for_media(pool, media.id)
                     .await
                     .ok();
@@ -138,6 +144,8 @@ impl SimilarService {
                     .await
                     .ok()
                     .flatten();
+            // No thumbnail on a missing disk says nothing about the photo.
+            disk.check().await?;
             Self::record(pool, media.id, hash).await?;
             checked += 1;
         }
