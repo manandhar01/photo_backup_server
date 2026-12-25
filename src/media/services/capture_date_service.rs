@@ -1,6 +1,7 @@
 //! Works out when a photo or video was taken from every clue available:
 //! the file's own tags, the phone's library, the filename and the browser.
 
+use crate::app::AppState;
 use std::sync::{Arc, LazyLock};
 use std::time::Duration as StdDuration;
 
@@ -183,20 +184,17 @@ impl CaptureDateService {
         metadata.taken_at_source = found.map(|d| d.source.as_str().to_string());
     }
 
-    /// Works dates out again, in the background, for media whose
-    /// `dates_checked_at` is null: media stored before dates were read this
-    /// way, and media whose phone details changed (`queue` wakes it).
-    pub fn spawn_worker(pool: sqlx::PgPool, queue: DateQueue, tz: chrono_tz::Tz) {
-        tokio::spawn(async move {
-            loop {
-                match Self::run_pending(&pool, tz).await {
-                    Ok(0) => {}
-                    Ok(n) => tracing::info!("Worked out capture dates for {n} item(s)"),
-                    Err(e) => tracing::warn!("Capture date worker: {e:?}"),
-                }
-                let _ = tokio::time::timeout(IDLE_RECHECK, queue.0.notified()).await;
+    /// Works dates out again for media whose `dates_checked_at` is null: media stored before
+    /// dates were read this way, and media whose phone details changed (`AppState::dates` wakes
+    /// it). Never ends, except with an error.
+    pub async fn keep_up(state: Arc<AppState>) -> Result<(), AppError> {
+        loop {
+            let n = Self::run_pending(&state.db, state.timezone).await?;
+            if n > 0 {
+                tracing::info!("Worked out capture dates for {n} item(s)");
             }
-        });
+            let _ = tokio::time::timeout(IDLE_RECHECK, state.dates.0.notified()).await;
+        }
     }
 
     /// Re-reads each pending file and stores its date. Files that are
@@ -231,6 +229,14 @@ impl CaptureDateService {
                 ..Default::default()
             };
 
+            let probe = if media_type == MediaTypeEnum::Video
+                && tokio::fs::try_exists(&path).await.unwrap_or(false)
+            {
+                VideoService::probe(std::path::Path::new(&path)).await?
+            } else {
+                None
+            };
+
             let read = tokio::task::spawn_blocking(move || {
                 if !std::path::Path::new(&path).is_file() {
                     return None;
@@ -239,10 +245,10 @@ impl CaptureDateService {
                     MediaTypeEnum::Photo => {
                         PhotoService::extract_photo_metadata(&path, &mut metadata)
                     }
-                    MediaTypeEnum::Video => {
-                        VideoService::extract_video_metadata(&path, &mut metadata)
-                    }
-                    MediaTypeEnum::Unknown => FileDates::default(),
+                    MediaTypeEnum::Video | MediaTypeEnum::Unknown => probe
+                        .map_or_else(FileDates::default, |probe| {
+                            VideoService::extract_video_metadata(probe, &mut metadata)
+                        }),
                 };
                 Self::apply(&mut metadata, dates, tz);
                 Some(metadata)

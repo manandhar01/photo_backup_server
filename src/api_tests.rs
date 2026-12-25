@@ -84,6 +84,9 @@ fn build_test_app(
         },
         max_chunk_bytes: 16 * 1024 * 1024,
         timezone: chrono_tz::UTC,
+        upload_temp_ttl: std::time::Duration::from_secs(24 * 3600),
+        video_conversion: true,
+        stop: mainstay::serve::Stop::new(),
         changes: Default::default(),
         attempts: Default::default(),
     });
@@ -4734,10 +4737,13 @@ async fn hevc_videos_get_a_browser_friendly_copy(pool: PgPool) {
     assert_eq!(res.body.len(), iphone.len());
 
     // Trashed videos are skipped.
-    let checked =
-        crate::media::services::PlaybackService::run_pending(&pool, app.upload_dir.path())
-            .await
-            .unwrap();
+    let checked = crate::media::services::PlaybackService::run_pending(
+        &pool,
+        app.upload_dir.path(),
+        &app.state.stop,
+    )
+    .await
+    .unwrap();
     assert_eq!(checked, 3);
 
     assert_eq!(playback(hevc).await, "converted");
@@ -4800,9 +4806,13 @@ async fn hevc_videos_get_a_browser_friendly_copy(pool: PgPool) {
             .await,
         StatusCode::NO_CONTENT
     );
-    crate::media::services::PlaybackService::run_pending(&pool, app.upload_dir.path())
-        .await
-        .unwrap();
+    crate::media::services::PlaybackService::run_pending(
+        &pool,
+        app.upload_dir.path(),
+        &app.state.stop,
+    )
+    .await
+    .unwrap();
     assert_eq!(playback(trashed).await, "converted");
     assert_eq!(copies(), 3);
 
@@ -4817,9 +4827,13 @@ async fn hevc_videos_get_a_browser_friendly_copy(pool: PgPool) {
     let res = stream(hevc, "", alice.clone(), vec![]).await;
     assert_eq!(res.headers[header::CONTENT_TYPE], "video/quicktime");
     assert_eq!(playback(hevc).await, Value::Null);
-    crate::media::services::PlaybackService::run_pending(&pool, app.upload_dir.path())
-        .await
-        .unwrap();
+    crate::media::services::PlaybackService::run_pending(
+        &pool,
+        app.upload_dir.path(),
+        &app.state.stop,
+    )
+    .await
+    .unwrap();
     assert!(hevc_copy.exists());
 
     // Deleting for good removes the copy with the original.
@@ -4859,9 +4873,13 @@ async fn unreadable_videos_are_marked_failed_and_streamed_as_stored(pool: PgPool
         .json();
     assert_eq!(detail["media_type"], "Video", "{detail}");
 
-    crate::media::services::PlaybackService::run_pending(&pool, app.upload_dir.path())
-        .await
-        .unwrap();
+    crate::media::services::PlaybackService::run_pending(
+        &pool,
+        app.upload_dir.path(),
+        &app.state.stop,
+    )
+    .await
+    .unwrap();
     let detail = app
         .json(Method::GET, &format!("/media/{id}"), &alice, None)
         .await
@@ -4893,18 +4911,26 @@ async fn unreadable_videos_are_marked_failed_and_streamed_as_stored(pool: PgPool
         .unwrap();
     let parked = format!("{stored}.away");
     std::fs::rename(&stored, &parked).unwrap();
-    crate::media::services::PlaybackService::run_pending(&pool, app.upload_dir.path())
-        .await
-        .unwrap();
+    crate::media::services::PlaybackService::run_pending(
+        &pool,
+        app.upload_dir.path(),
+        &app.state.stop,
+    )
+    .await
+    .unwrap();
     let detail = app
         .json(Method::GET, &format!("/media/{gone}"), &alice, None)
         .await
         .json();
     assert_eq!(detail["metadata"]["playback"], Value::Null);
     std::fs::rename(&parked, &stored).unwrap();
-    crate::media::services::PlaybackService::run_pending(&pool, app.upload_dir.path())
-        .await
-        .unwrap();
+    crate::media::services::PlaybackService::run_pending(
+        &pool,
+        app.upload_dir.path(),
+        &app.state.stop,
+    )
+    .await
+    .unwrap();
     let detail = app
         .json(Method::GET, &format!("/media/{gone}"), &alice, None)
         .await
@@ -4912,10 +4938,13 @@ async fn unreadable_videos_are_marked_failed_and_streamed_as_stored(pool: PgPool
     assert_eq!(detail["metadata"]["playback"], "original");
 
     // Not retried on every pass.
-    let checked =
-        crate::media::services::PlaybackService::run_pending(&pool, app.upload_dir.path())
-            .await
-            .unwrap();
+    let checked = crate::media::services::PlaybackService::run_pending(
+        &pool,
+        app.upload_dir.path(),
+        &app.state.stop,
+    )
+    .await
+    .unwrap();
     assert_eq!(checked, 0);
 }
 
@@ -6688,4 +6717,161 @@ async fn health_tells_whether_the_database_answers(pool: PgPool) {
     let res = app.request(Method::GET, "/health", None, None, &[]).await;
     assert_eq!(res.status, StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(res.json(), json!({"status": "down", "database": false}));
+}
+
+/// A server that is told to stop, as `main` does it, with this much time.
+async fn stop_within(app: &TestApp, limit: std::time::Duration) {
+    app.state.stop.stop();
+    let asked = std::time::Instant::now();
+    crate::utility::request_limits::finish(app.state.changes.clone(), limit).await;
+    assert!(asked.elapsed() < limit, "took {:?}", asked.elapsed());
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn stopping_ends_a_backup_and_its_pg_dump(pool: PgPool) {
+    use std::{os::unix::fs::PermissionsExt, time::Duration};
+
+    let backup_dir = tempfile::tempdir().unwrap();
+    let dir = backup_dir.path().to_path_buf();
+    // Stands in for a pg_dump with a lot to do.
+    let program = dir.join("slow_dump");
+    let pid_file = dir.join("pid");
+    std::fs::write(
+        &program,
+        format!(
+            "#!/bin/sh\necho $$ > '{}'\nexec sleep 60\n",
+            pid_file.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let make =
+        |_: &Path| backup_config(&dir, database_url_for("unused"), program.to_str().unwrap());
+    let app = build_test_app(pool, 0, Some(&make));
+    let admin = app.admin().await;
+
+    // Left by a backup that was cut off earlier.
+    let db_dir = dir.join("db");
+    std::fs::create_dir_all(&db_dir).unwrap();
+    let old = db_dir.join("photo_backup-20260101T000000.000Z.dump.part");
+    std::fs::write(&old, "half").unwrap();
+    let not_ours = db_dir.join("notes.part");
+    std::fs::write(&not_ours, "mine").unwrap();
+
+    assert_eq!(
+        app.status(Method::POST, "/storage/backup", &admin).await,
+        StatusCode::ACCEPTED
+    );
+    let mut pid = String::new();
+    for _ in 0..400 {
+        pid = std::fs::read_to_string(&pid_file).unwrap_or_default();
+        if pid.ends_with('\n') {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    let running = || {
+        std::process::Command::new("kill")
+            .args(["-0", pid.trim()])
+            .stderr(std::process::Stdio::null())
+            .status()
+            .unwrap()
+            .success()
+    };
+    assert!(running(), "pg_dump started");
+    assert!(!old.exists() && not_ours.exists());
+
+    stop_within(&app, Duration::from_secs(3)).await;
+
+    for _ in 0..40 {
+        if !running() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert!(!running(), "pg_dump outlived the backup");
+    let status = app.storage_status(&admin).await;
+    assert!(status["backup"]["running"].is_null(), "{status}");
+    let last = &status["backup"]["last"];
+    assert_eq!(last["status"], "failed", "{status}");
+    assert!(
+        last["error"].as_str().unwrap().starts_with("Interrupted"),
+        "{status}"
+    );
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn stopping_ends_a_scan(pool: PgPool) {
+    let app = test_app(pool);
+    let admin = app.admin().await;
+    app.state.stop.stop();
+    assert_eq!(
+        app.status(Method::POST, "/storage/scan", &admin).await,
+        StatusCode::ACCEPTED
+    );
+    stop_within(&app, std::time::Duration::from_secs(3)).await;
+
+    let status = app.storage_status(&admin).await;
+    assert!(status["scan"]["running"].is_null(), "{status}");
+    let last = &status["scan"]["last"];
+    assert_eq!(last["status"], "failed", "{status}");
+    assert!(
+        last["error"].as_str().unwrap().starts_with("Interrupted"),
+        "{status}"
+    );
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_conversion_cut_off_by_a_stop_is_done_again(pool: PgPool) {
+    if !ffmpeg_available() {
+        eprintln!("skipping: ffmpeg not on PATH");
+        return;
+    }
+    let app = test_app(pool.clone());
+    let (alice, _) = app.user("alice").await;
+    // ffmpeg fails on this one, as it does when the signal reaches it too.
+    let mut data = b"\x00\x00\x00\x14ftypqt  \x00\x00\x00\x00qt  ".to_vec();
+    data.extend(std::iter::repeat_n(0u8, 2048));
+    app.upload_one(&alice, "broken.mov", &data).await;
+
+    app.state.stop.stop();
+    crate::media::services::PlaybackService::run_pending(
+        &pool,
+        app.upload_dir.path(),
+        &app.state.stop,
+    )
+    .await
+    .unwrap();
+
+    let playback = sqlx::query_scalar::<_, Option<String>>("select playback from media_metadata")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(playback, None, "to be tried again at the next start");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn background_work_runs_and_stops_quickly(pool: PgPool) {
+    use std::time::Duration;
+
+    let app = test_app(pool.clone());
+    // Cut off with the last server.
+    sqlx::query("insert into integrity_scans default values")
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let workers = crate::workers::start(&app.state).await;
+    let running: i64 =
+        sqlx::query_scalar("select count(*) from integrity_scans where status = 'running'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(running, 0);
+
+    app.state.stop.stop();
+    let asked = std::time::Instant::now();
+    let late = workers.stop(Duration::from_secs(3)).await;
+    assert!(late.is_empty(), "{late:?}");
+    assert!(asked.elapsed() < Duration::from_secs(2));
 }

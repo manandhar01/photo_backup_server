@@ -7,22 +7,24 @@
 //! `/media/{id}/stream` then serves. Originals are never changed, and
 //! downloads and zips always use them.
 
-use ffprobe::ffprobe;
+use ffprobe::FfProbe;
+use mainstay::serve::Stop;
 use std::{
     path::{Path, PathBuf},
-    process::Stdio,
     sync::Arc,
     time::Duration,
 };
 use tokio::{process::Command, sync::Notify};
 
+use crate::app::AppState;
 use crate::errors::app_error::AppError;
 use crate::media::{
     enums::media_type_enum::MediaTypeEnum,
     models::MediaModel,
-    services::{FileService, MediaMetadataService},
+    services::{FileService, MediaMetadataService, VideoService},
 };
 use crate::user::models::UserModel;
+use crate::utility::program;
 
 /// Value of `media_metadata.playback`.
 pub const PLAYBACK_ORIGINAL: &str = "original";
@@ -171,33 +173,35 @@ impl PlaybackService {
         args
     }
 
-    /// Checks and converts videos in the background for the life of the
-    /// process: everything not looked at yet now, then whatever `queue`
-    /// wakes it for.
-    pub fn spawn_worker(pool: sqlx::PgPool, upload_dir: PathBuf, queue: PlaybackQueue) {
-        tokio::spawn(async move {
-            if !ffmpeg_can_encode().await {
-                tracing::warn!(
-                    "ffmpeg with libx264 not found: videos won't get browser-friendly copies"
-                );
-                return;
+    /// Checks and converts videos: everything not looked at yet now, then whatever
+    /// `AppState::playback` wakes it for. Ends only with an error, or without a usable ffmpeg.
+    pub async fn keep_up(state: Arc<AppState>) -> Result<(), AppError> {
+        if !ffmpeg_can_encode().await {
+            tracing::warn!(
+                "ffmpeg with libx264 not found: videos won't get browser-friendly copies"
+            );
+            return Ok(());
+        }
+        loop {
+            let n = Self::run_pending(&state.db, &state.upload_dir, &state.stop).await?;
+            if n > 0 {
+                tracing::info!("Prepared {n} video(s) for browser playback");
             }
-            loop {
-                match Self::run_pending(&pool, &upload_dir).await {
-                    Ok(0) => {}
-                    Ok(n) => tracing::info!("Prepared {n} video(s) for browser playback"),
-                    Err(e) => tracing::warn!("Video conversion stopped: {e:?}"),
-                }
-                let _ = tokio::time::timeout(IDLE_RECHECK, queue.0.notified()).await;
-            }
-        });
+            let _ = tokio::time::timeout(IDLE_RECHECK, state.playback.0.notified()).await;
+        }
     }
 
     /// Checks every live video not looked at yet, one at a time, converting
     /// those that need it. Videos whose original is missing are skipped and
     /// tried again on the next pass (the disk may not be mounted yet).
     /// Returns how many were checked.
-    pub async fn run_pending(pool: &sqlx::PgPool, upload_dir: &Path) -> Result<usize, AppError> {
+    ///
+    /// A conversion cut off by the server stopping is left to be done again.
+    pub async fn run_pending(
+        pool: &sqlx::PgPool,
+        upload_dir: &Path,
+        stop: &Stop,
+    ) -> Result<usize, AppError> {
         let mut checked = 0;
         let mut after = 0;
         // One row per query, so media uploaded meanwhile is included and
@@ -233,6 +237,9 @@ impl PlaybackService {
             .await?;
 
             let playback = Self::prepare(pool, upload_dir, &user, &media).await;
+            if playback == PLAYBACK_FAILED && program::is_stopping(stop).await {
+                return Ok(checked);
+            }
             let updated = sqlx::query!(
                 r#"update media_metadata set playback = $2, updated_at = now()
                    where media_id = $1 and deleted_at is null
@@ -270,17 +277,14 @@ impl PlaybackService {
             .unwrap_or_default();
 
         let input = PathBuf::from(&media.filepath);
-        let probe = {
-            let input = input.clone();
-            tokio::task::spawn_blocking(move || probe(&input, mime_type)).await
-        };
-        let probe = match probe {
-            Ok(Ok(probe)) => probe,
-            Ok(Err(e)) => {
-                tracing::warn!("Can't read video {} for playback: {e}", media.id);
-                return PLAYBACK_FAILED;
-            }
-            Err(_) => return PLAYBACK_FAILED,
+        let probe = VideoService::probe(&input)
+            .await
+            .ok()
+            .flatten()
+            .and_then(|info| describe(info, mime_type));
+        let Some(probe) = probe else {
+            tracing::warn!("Can't read video {} for playback", media.id);
+            return PLAYBACK_FAILED;
         };
 
         let Some(plan) = Self::plan(&probe) else {
@@ -309,8 +313,8 @@ impl PlaybackService {
     }
 }
 
-fn probe(path: &Path, mime_type: String) -> Result<VideoProbe, String> {
-    let info = ffprobe(path).map_err(|e| e.to_string())?;
+/// `None` if there is no video in the file.
+fn describe(info: FfProbe, mime_type: String) -> Option<VideoProbe> {
     let mut probe = VideoProbe {
         mime_type,
         ..Default::default()
@@ -327,10 +331,7 @@ fn probe(path: &Path, mime_type: String) -> Result<VideoProbe, String> {
             _ => {}
         }
     }
-    if probe.video_codec.is_none() {
-        return Err("no video track".into());
-    }
-    Ok(probe)
+    probe.video_codec.is_some().then_some(probe)
 }
 
 /// Writes through a `.part` file, so a half-made copy is never served.
@@ -342,11 +343,8 @@ async fn convert(plan: ConversionPlan, input: &Path, output: &Path) -> Result<()
     }
     let partial = output.with_extension("mp4.part");
 
-    let result = Command::new("ffmpeg")
-        .args(PlaybackService::ffmpeg_args(plan, input, &partial))
-        .stdin(Stdio::null())
-        .kill_on_drop(true)
-        .output()
+    let args = PlaybackService::ffmpeg_args(plan, input, &partial);
+    let result = program::output(Command::new("ffmpeg").args(args))
         .await
         .map_err(|e| format!("could not run ffmpeg: {e}"))?;
 
@@ -367,10 +365,7 @@ async fn convert(plan: ConversionPlan, input: &Path, output: &Path) -> Result<()
 
 /// Whether ffmpeg is installed with the H.264 encoder conversions use.
 async fn ffmpeg_can_encode() -> bool {
-    Command::new("ffmpeg")
-        .args(["-hide_banner", "-encoders"])
-        .stdin(Stdio::null())
-        .output()
+    program::output(Command::new("ffmpeg").args(["-hide_banner", "-encoders"]))
         .await
         .is_ok_and(|o| o.status.success() && String::from_utf8_lossy(&o.stdout).contains("libx264"))
 }

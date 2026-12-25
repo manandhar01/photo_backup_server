@@ -1,8 +1,7 @@
-use chrono::{DateTime, Duration as ChronoDuration, Utc};
+use chrono::{DateTime, Utc};
 use std::{
     collections::{hash_map::Entry, HashMap},
     path::{Path, PathBuf},
-    time::Duration,
 };
 use tokio::fs;
 
@@ -14,9 +13,6 @@ use crate::media::{
     services::{FileService, MediaService},
 };
 use crate::user::models::UserModel;
-
-/// How often expired trash is purged.
-const PURGE_INTERVAL: Duration = Duration::from_secs(60 * 60);
 
 /// Media moves through three states:
 /// - live: `trashed_at` and `deleted_at` are null; shown in the library.
@@ -242,26 +238,6 @@ impl TrashService {
         }
 
         Ok(purged.len())
-    }
-
-    /// Purges expired trash now and then every hour, for the life of the process.
-    pub fn spawn_purger(pool: sqlx::PgPool, upload_dir: PathBuf, retention_days: u32) {
-        tokio::spawn(async move {
-            let mut interval = tokio::time::interval(PURGE_INTERVAL);
-            interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-
-            loop {
-                interval.tick().await;
-
-                let cutoff = Utc::now() - ChronoDuration::days(retention_days.into());
-
-                match Self::purge_trashed_before(&pool, &upload_dir, cutoff).await {
-                    Ok(0) => {}
-                    Ok(n) => tracing::info!("Permanently deleted {n} item(s) from the trash"),
-                    Err(e) => tracing::warn!("Trash purge failed: {e:?}"),
-                }
-            }
-        });
     }
 
     /// Removes the stored file, thumbnail and preview. Failures are logged, not

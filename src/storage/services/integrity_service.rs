@@ -6,12 +6,10 @@ use std::{
 use tokio::fs;
 use uuid::Uuid;
 
+use crate::app::AppState;
 use crate::errors::app_error::AppError;
 use crate::media::services::FileService;
 use crate::storage::dtos::{IntegrityIssueDto, IssuesDto, ScanDto};
-
-/// How often the scheduler checks whether a scan is due.
-const SCHEDULER_TICK: Duration = Duration::from_secs(60 * 60);
 
 /// Files newer than this are never reported as orphans: an upload writes its
 /// file shortly before the media row that points to it.
@@ -68,8 +66,8 @@ struct MediaToCheck {
 pub struct IntegrityService {}
 
 impl IntegrityService {
-    /// Marks scans left running by a previous process as failed. Call once at
-    /// startup, before any scan can start.
+    /// Marks the running scan as failed: when the server stops, and at the next start in case
+    /// it couldn't then.
     pub async fn mark_interrupted(pool: &sqlx::PgPool) -> Result<u64, sqlx::Error> {
         let result = sqlx::query!(
             r#"update integrity_scans
@@ -94,19 +92,25 @@ impl IntegrityService {
             })
     }
 
-    /// Starts a scan in the background. Conflict if one is already running.
-    pub async fn spawn_scan(pool: sqlx::PgPool, upload_dir: PathBuf) -> Result<i32, AppError> {
-        let scan_id = Self::start(&pool).await?;
-        tokio::spawn(async move { Self::run(&pool, &upload_dir, scan_id).await });
-        Ok(scan_id)
-    }
-
     /// Checks every file for a scan started with `start`, then records it as
-    /// completed (or failed). Returns whether it completed.
-    pub async fn run(pool: &sqlx::PgPool, upload_dir: &Path, scan_id: i32) -> bool {
+    /// completed (or failed). Returns whether it completed. It ends early when the server
+    /// stops; the next one starts from the beginning.
+    pub async fn run(state: &AppState, scan_id: i32) -> bool {
+        let pool = &state.db;
         tracing::info!("Integrity scan {scan_id} started");
 
-        match Self::check_all(pool, upload_dir, scan_id).await {
+        let result = tokio::select! {
+            biased;
+            () = state.stop.stopped() => {
+                tracing::warn!("Integrity scan {scan_id} interrupted: the server is stopping");
+                if let Err(e) = Self::mark_interrupted(pool).await {
+                    tracing::error!("Could not record that scan {scan_id} was interrupted: {e}");
+                }
+                return false;
+            }
+            result = Self::check_all(pool, &state.upload_dir, scan_id) => result,
+        };
+        match result {
             Ok((checked, issues)) => {
                 tracing::info!(
                     "Integrity scan {scan_id} finished: {checked} file(s) checked, {issues} problem(s)"
@@ -132,34 +136,22 @@ impl IntegrityService {
         }
     }
 
-    /// Runs a scan whenever `interval` has passed since the last completed
-    /// one (checked hourly, and right away at startup).
-    pub fn spawn_scheduler(pool: sqlx::PgPool, upload_dir: PathBuf, interval: Duration) {
-        tokio::spawn(async move {
-            let mut tick = tokio::time::interval(SCHEDULER_TICK);
-            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-
-            loop {
-                tick.tick().await;
-
-                match Self::is_due(&pool, interval).await {
-                    Ok(true) => {}
-                    Ok(false) => continue,
-                    Err(e) => {
-                        tracing::warn!("Could not check when the last integrity scan ran: {e}");
-                        continue;
-                    }
-                }
-
-                match Self::start(&pool).await {
-                    Ok(scan_id) => {
-                        Self::run(&pool, &upload_dir, scan_id).await;
-                    }
-                    Err(AppError::Conflict(_)) => {} // started by hand; let it finish
-                    Err(e) => tracing::warn!("Could not start the integrity scan: {e:?}"),
-                }
+    /// Runs a scan if INTEGRITY_SCAN_INTERVAL has passed since the last completed one.
+    pub async fn run_if_due(state: &AppState) -> Result<(), AppError> {
+        let Some(interval) = state.integrity_scan_interval else {
+            return Ok(());
+        };
+        if !Self::is_due(&state.db, interval).await? {
+            return Ok(());
+        }
+        match Self::start(&state.db).await {
+            Ok(scan_id) => {
+                Self::run(state, scan_id).await;
+                Ok(())
             }
-        });
+            Err(AppError::Conflict(_)) => Ok(()), // started by hand; let it finish
+            Err(e) => Err(e),
+        }
     }
 
     async fn is_due(pool: &sqlx::PgPool, interval: Duration) -> Result<bool, sqlx::Error> {

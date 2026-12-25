@@ -1,35 +1,14 @@
 use std::{
-    path::{Path, PathBuf},
+    path::Path,
     time::{Duration, SystemTime},
 };
 use tokio::fs;
 
 use crate::media::services::FinishService;
 
-/// How often the background sweep runs.
-const SWEEP_INTERVAL: Duration = Duration::from_secs(60 * 60);
-
 pub struct CleanupService {}
 
 impl CleanupService {
-    /// Runs a sweep now and then every hour, for the life of the process.
-    pub fn spawn_upload_temp_sweeper(upload_dir: PathBuf, max_age: Duration) {
-        tokio::spawn(async move {
-            let mut interval = tokio::time::interval(SWEEP_INTERVAL);
-            interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-
-            loop {
-                interval.tick().await;
-
-                match Self::remove_stale_upload_temp(&upload_dir, max_age).await {
-                    Ok(0) => {}
-                    Ok(n) => tracing::info!("Removed {n} abandoned upload(s)"),
-                    Err(e) => tracing::warn!("Upload temp sweep failed: {e}"),
-                }
-            }
-        });
-    }
-
     /// Removes entries under `{upload_dir}/{user}/temp/` not modified for `max_age`.
     ///
     /// Each in-progress upload is a directory of chunks; writing a chunk updates

@@ -3,6 +3,7 @@
 //! Blocking filesystem code: call it from `spawn_blocking`.
 
 use chrono::{NaiveDate, Utc};
+use mainstay::serve::Stop;
 use std::{
     collections::HashSet,
     fs, io,
@@ -33,6 +34,8 @@ pub struct SyncStats {
 pub enum SyncError {
     /// The upload folder looks wrong; nothing was changed.
     Refused(String),
+    /// The server is stopping. What was copied is whole and stays.
+    Stopped,
     Io(io::Error),
 }
 
@@ -46,6 +49,7 @@ impl std::fmt::Display for SyncError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             SyncError::Refused(reason) => f.write_str(reason),
+            SyncError::Stopped => f.write_str("The server stopped during the backup"),
             SyncError::Io(e) => write!(f, "Couldn't copy files: {e}"),
         }
     }
@@ -143,12 +147,13 @@ fn copy_file(src: &Path, dest: &Path, src_meta: &fs::Metadata) -> io::Result<u64
 /// Makes `backup_files` a copy of `upload_dir`: new and changed files are
 /// copied; files no longer in `upload_dir`, and the previous copies of
 /// changed files, are moved to `{removed_root}/{today}/`. Refuses (changing nothing) if `upload_dir` is
-/// missing or looks emptied while the backup is not.
+/// missing or looks emptied while the backup is not. Ends between two files once `stop` is set.
 pub fn sync(
     upload_dir: &Path,
     backup_files: &Path,
     removed_root: &Path,
     today: NaiveDate,
+    stop: &Stop,
 ) -> Result<SyncStats, SyncError> {
     if !upload_dir.is_dir() {
         return Err(SyncError::Refused(
@@ -189,6 +194,9 @@ pub fn sync(
     let removed_today = removed_root.join(today.format("%Y-%m-%d").to_string());
 
     for rel in &source {
+        if stop.is_stopped() {
+            return Err(SyncError::Stopped);
+        }
         let src = upload_dir.join(rel);
         let Ok(meta) = fs::metadata(&src) else {
             continue; // removed since it was listed
@@ -215,6 +223,9 @@ pub fn sync(
     }
 
     for rel in gone {
+        if stop.is_stopped() {
+            return Err(SyncError::Stopped);
+        }
         set_aside(backup_files, &removed_today, rel)?;
         stats.files_removed += 1;
     }
@@ -309,7 +320,14 @@ mod tests {
         write(&d.uploads.join("u1/.DS_Store"), b"mac");
         write(&d.uploads.join("u2/b.mov"), b"bbbbbb");
 
-        let first = sync(&d.uploads, &d.files, &d.removed, day("2026-12-01")).unwrap();
+        let first = sync(
+            &d.uploads,
+            &d.files,
+            &d.removed,
+            day("2026-12-01"),
+            &Stop::new(),
+        )
+        .unwrap();
         assert_eq!(first.files_copied, 3);
         assert_eq!(first.bytes_copied, 11);
         assert_eq!(first.files_total, 3);
@@ -321,7 +339,14 @@ mod tests {
         assert!(!d.files.join("u1/.DS_Store").exists());
 
         // Nothing changed: nothing copied.
-        let again = sync(&d.uploads, &d.files, &d.removed, day("2026-12-01")).unwrap();
+        let again = sync(
+            &d.uploads,
+            &d.files,
+            &d.removed,
+            day("2026-12-01"),
+            &Stop::new(),
+        )
+        .unwrap();
         assert_eq!(again.files_copied, 0);
 
         // A repaired file (new contents, new time) is copied again.
@@ -332,7 +357,14 @@ mod tests {
             .unwrap()
             .set_modified(SystemTime::now() + std::time::Duration::from_secs(5))
             .unwrap();
-        let repaired = sync(&d.uploads, &d.files, &d.removed, day("2026-12-01")).unwrap();
+        let repaired = sync(
+            &d.uploads,
+            &d.files,
+            &d.removed,
+            day("2026-12-01"),
+            &Stop::new(),
+        )
+        .unwrap();
         assert_eq!(repaired.files_copied, 1);
         assert_eq!(fs::read(d.files.join("u1/a.jpg")).unwrap(), b"AAAA");
         // The previous copy is kept: a changed file might be a damaged one.
@@ -350,7 +382,14 @@ mod tests {
             .unwrap()
             .set_modified(SystemTime::now() + std::time::Duration::from_secs(9))
             .unwrap();
-        let rethumbed = sync(&d.uploads, &d.files, &d.removed, day("2026-12-01")).unwrap();
+        let rethumbed = sync(
+            &d.uploads,
+            &d.files,
+            &d.removed,
+            day("2026-12-01"),
+            &Stop::new(),
+        )
+        .unwrap();
         assert_eq!(rethumbed.files_copied, 1);
         assert_eq!(rethumbed.files_removed, 0);
         assert_eq!(
@@ -370,10 +409,24 @@ mod tests {
         let d = dirs();
         write(&d.uploads.join("u1/keep.jpg"), b"k");
         write(&d.uploads.join("u1/gone.jpg"), b"g");
-        sync(&d.uploads, &d.files, &d.removed, day("2026-12-01")).unwrap();
+        sync(
+            &d.uploads,
+            &d.files,
+            &d.removed,
+            day("2026-12-01"),
+            &Stop::new(),
+        )
+        .unwrap();
 
         fs::remove_file(d.uploads.join("u1/gone.jpg")).unwrap();
-        let stats = sync(&d.uploads, &d.files, &d.removed, day("2026-12-02")).unwrap();
+        let stats = sync(
+            &d.uploads,
+            &d.files,
+            &d.removed,
+            day("2026-12-02"),
+            &Stop::new(),
+        )
+        .unwrap();
         assert_eq!(stats.files_removed, 1);
         assert!(!d.files.join("u1/gone.jpg").exists());
         assert_eq!(
@@ -396,18 +449,39 @@ mod tests {
         for i in 0..30 {
             write(&d.uploads.join(format!("u1/{i}.jpg")), b"x");
         }
-        sync(&d.uploads, &d.files, &d.removed, day("2026-12-01")).unwrap();
+        sync(
+            &d.uploads,
+            &d.files,
+            &d.removed,
+            day("2026-12-01"),
+            &Stop::new(),
+        )
+        .unwrap();
 
         // Unmounted disk: the folder exists but is empty.
         let moved = d.uploads.with_file_name("uploads-elsewhere");
         fs::rename(&d.uploads, &moved).unwrap();
         fs::create_dir_all(&d.uploads).unwrap();
-        let err = sync(&d.uploads, &d.files, &d.removed, day("2026-12-02")).unwrap_err();
+        let err = sync(
+            &d.uploads,
+            &d.files,
+            &d.removed,
+            day("2026-12-02"),
+            &Stop::new(),
+        )
+        .unwrap_err();
         assert!(matches!(err, SyncError::Refused(_)), "{err}");
 
         // Missing entirely.
         fs::remove_dir(&d.uploads).unwrap();
-        let err = sync(&d.uploads, &d.files, &d.removed, day("2026-12-02")).unwrap_err();
+        let err = sync(
+            &d.uploads,
+            &d.files,
+            &d.removed,
+            day("2026-12-02"),
+            &Stop::new(),
+        )
+        .unwrap_err();
         assert!(matches!(err, SyncError::Refused(_)), "{err}");
 
         // Most files gone at once.
@@ -415,11 +489,29 @@ mod tests {
         for i in 0..20 {
             fs::remove_file(d.uploads.join(format!("u1/{i}.jpg"))).unwrap();
         }
-        let err = sync(&d.uploads, &d.files, &d.removed, day("2026-12-02")).unwrap_err();
+        let err = sync(
+            &d.uploads,
+            &d.files,
+            &d.removed,
+            day("2026-12-02"),
+            &Stop::new(),
+        )
+        .unwrap_err();
         assert!(err.to_string().contains("20 of 30"), "{err}");
 
         // Nothing was touched by the refusals.
         assert_eq!(list_files(&d.files, false).unwrap().len(), 30);
         assert!(!d.removed.exists());
+    }
+
+    #[test]
+    fn a_stopped_copy_changes_nothing_more() {
+        let d = dirs();
+        write(&d.uploads.join("u1/a.jpg"), b"aaaa");
+        let stop = Stop::new();
+        stop.stop();
+        let err = sync(&d.uploads, &d.files, &d.removed, day("2026-12-01"), &stop).unwrap_err();
+        assert!(matches!(err, SyncError::Stopped), "{err}");
+        assert!(!d.files.join("u1/a.jpg").exists());
     }
 }

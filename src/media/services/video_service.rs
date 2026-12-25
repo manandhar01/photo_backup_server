@@ -1,7 +1,7 @@
-use ffprobe::ffprobe;
+use ffprobe::FfProbe;
 use std::{
+    io,
     path::{Path, PathBuf},
-    process::Stdio,
 };
 use tokio::process::Command;
 
@@ -13,6 +13,7 @@ use crate::media::{
         QUICKTIME_CONTENT_IDENTIFIER,
     },
 };
+use crate::utility::program;
 
 /// iPhones write the local time with its zone here, e.g. "2024-01-02T05:00:00+0545".
 const QUICKTIME_CREATION_DATE: &str = "com.apple.quicktime.creationdate";
@@ -20,63 +21,81 @@ const QUICKTIME_CREATION_DATE: &str = "com.apple.quicktime.creationdate";
 pub struct VideoService {}
 
 impl VideoService {
-    /// Fills in what the file says about itself and returns its date clues.
-    pub fn extract_video_metadata(path: &str, metadata: &mut MediaMetadataModel) -> FileDates {
-        let mut dates = FileDates::default();
-        match ffprobe(path) {
-            Ok(info) => {
-                if let Some(duration_str) = &info.format.duration {
-                    if let Ok(duration) = duration_str.parse::<f64>() {
-                        metadata.duration = Some(duration);
-                    }
-                }
-
-                if let Some(tags) = &info.format.tags {
-                    if let Some(id) = tags
-                        .extra
-                        .get(QUICKTIME_CONTENT_IDENTIFIER)
-                        .and_then(|v| v.as_str())
-                        .and_then(LivePhotoService::clean)
-                    {
-                        metadata.content_identifier = Some(id);
-                    }
-                    if let Some((lat, lon)) = LocationService::from_video_tags(&tags.extra) {
-                        metadata.latitude = Some(lat);
-                        metadata.longitude = Some(lon);
-                    }
-                    dates.video_local = tags
-                        .extra
-                        .get(QUICKTIME_CREATION_DATE)
-                        .and_then(|v| v.as_str())
-                        .and_then(parse_local_date);
-                    dates.video_utc = tags
-                        .creation_time
-                        .as_deref()
-                        .and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok())
-                        .map(|t| t.to_utc());
-                }
-
-                for stream in info.streams {
-                    match stream.codec_type.as_deref() {
-                        Some("video") => {
-                            metadata.video_codec = stream.codec_name.clone();
-                            metadata.width = stream.width.map(|w| w as i32);
-                            metadata.height = stream.height.map(|h| h as i32);
-                            metadata.video_bitrate = stream.bit_rate.clone();
-                            metadata.frame_rate =
-                                Self::parse_ffmpeg_rational(&stream.avg_frame_rate);
-                        }
-                        Some("audio") => {
-                            metadata.audio_codec = stream.codec_name.clone();
-                            metadata.audio_bitrate = stream.bit_rate.clone();
-                            metadata.sample_rate = stream.sample_rate.clone();
-                        }
-                        _ => {}
-                    }
-                }
+    /// What ffprobe says about a file; `None` if it can't be read. An error if ffprobe was cut
+    /// off by the server stopping: that says nothing about the file, so try again later.
+    pub async fn probe(path: &Path) -> io::Result<Option<FfProbe>> {
+        let mut command = Command::new("ffprobe");
+        command
+            .args(["-v", "quiet", "-show_format", "-show_streams"])
+            .args(["-print_format", "json"])
+            .arg(path);
+        let reason = match program::output(&mut command).await {
+            Ok(output) if program::was_told_to_end(output.status) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::Interrupted,
+                    "ffprobe was stopped",
+                ));
             }
-            Err(e) => {
-                tracing::warn!("Could not analyze file with ffprobe: {e}");
+            Ok(output) if output.status.success() => match serde_json::from_slice(&output.stdout) {
+                Ok(probe) => return Ok(Some(probe)),
+                Err(e) => e.to_string(),
+            },
+            Ok(output) => output.status.to_string(),
+            Err(e) => e.to_string(),
+        };
+        tracing::warn!("Could not analyze file with ffprobe: {reason}");
+        Ok(None)
+    }
+
+    /// Fills in what the file says about itself and returns its date clues.
+    pub fn extract_video_metadata(info: FfProbe, metadata: &mut MediaMetadataModel) -> FileDates {
+        let mut dates = FileDates::default();
+        if let Some(duration_str) = &info.format.duration {
+            if let Ok(duration) = duration_str.parse::<f64>() {
+                metadata.duration = Some(duration);
+            }
+        }
+
+        if let Some(tags) = &info.format.tags {
+            if let Some(id) = tags
+                .extra
+                .get(QUICKTIME_CONTENT_IDENTIFIER)
+                .and_then(|v| v.as_str())
+                .and_then(LivePhotoService::clean)
+            {
+                metadata.content_identifier = Some(id);
+            }
+            if let Some((lat, lon)) = LocationService::from_video_tags(&tags.extra) {
+                metadata.latitude = Some(lat);
+                metadata.longitude = Some(lon);
+            }
+            dates.video_local = tags
+                .extra
+                .get(QUICKTIME_CREATION_DATE)
+                .and_then(|v| v.as_str())
+                .and_then(parse_local_date);
+            dates.video_utc = tags
+                .creation_time
+                .as_deref()
+                .and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok())
+                .map(|t| t.to_utc());
+        }
+
+        for stream in info.streams {
+            match stream.codec_type.as_deref() {
+                Some("video") => {
+                    metadata.video_codec = stream.codec_name.clone();
+                    metadata.width = stream.width.map(|w| w as i32);
+                    metadata.height = stream.height.map(|h| h as i32);
+                    metadata.video_bitrate = stream.bit_rate.clone();
+                    metadata.frame_rate = Self::parse_ffmpeg_rational(&stream.avg_frame_rate);
+                }
+                Some("audio") => {
+                    metadata.audio_codec = stream.codec_name.clone();
+                    metadata.audio_bitrate = stream.bit_rate.clone();
+                    metadata.sample_rate = stream.sample_rate.clone();
+                }
+                _ => {}
             }
         }
         dates
@@ -98,7 +117,6 @@ impl VideoService {
             Err(reason) => {
                 // Common cause: an ffmpeg build without libwebp. Fall back to a still frame.
                 tracing::info!("Animated WebP preview unavailable ({reason}); using a still frame");
-                let _ = tokio::fs::remove_file(&thumbnail_path).await;
             }
         }
 
@@ -112,35 +130,43 @@ impl VideoService {
         .map_err(|_| AppError::internal())?
     }
 
-    /// Short animated WebP preview, encoded by ffmpeg (needs ffmpeg built with libwebp).
+    /// Short animated WebP preview, encoded by ffmpeg (needs ffmpeg built with libwebp). Made
+    /// under another name first: ffmpeg can be cut off, and half a preview would stay.
     async fn animated_preview(
         filepath: &str,
         thumbnail_path: &Path,
         max_width: u32,
     ) -> Result<(), String> {
-        let output = Command::new("ffmpeg")
-            .args(["-y", "-hide_banner", "-loglevel", "error"])
-            .args(["-ss", "00:00:01", "-t", "3", "-i"])
-            .arg(filepath)
-            .args([
-                "-vf",
-                &format!("fps=10,scale={max_width}:-1:flags=lanczos"),
-                "-loop",
-                "0",
-            ])
-            .arg(thumbnail_path)
-            .stdin(Stdio::null())
-            .output()
-            .await
-            .map_err(|e| format!("could not run ffmpeg: {e}"))?;
+        let partial = Partial(
+            thumbnail_path.with_extension(format!("{}.part", uuid::Uuid::new_v4().simple())),
+        );
+        let output = program::output(
+            Command::new("ffmpeg")
+                .args(["-y", "-hide_banner", "-loglevel", "error"])
+                .args(["-ss", "00:00:01", "-t", "3", "-i"])
+                .arg(filepath)
+                .args([
+                    "-vf",
+                    &format!("fps=10,scale={max_width}:-1:flags=lanczos"),
+                    "-loop",
+                    "0",
+                    "-f",
+                    "webp",
+                ])
+                .arg(&partial.0),
+        )
+        .await
+        .map_err(|e| format!("could not run ffmpeg: {e}"))?;
 
-        let produced = tokio::fs::metadata(thumbnail_path)
+        let produced = tokio::fs::metadata(&partial.0)
             .await
             .map(|m| m.len() > 0)
             .unwrap_or(false);
 
         if output.status.success() && produced {
-            Ok(())
+            tokio::fs::rename(&partial.0, thumbnail_path)
+                .await
+                .map_err(|e| e.to_string())
         } else {
             Err(last_line(&output.stderr))
         }
@@ -151,27 +177,27 @@ impl VideoService {
         let mut last_error = String::new();
 
         for seek in ["00:00:01", "00:00:00"] {
-            let output = Command::new("ffmpeg")
-                .args(["-hide_banner", "-loglevel", "error", "-ss", seek, "-i"])
-                .arg(filepath)
-                .args([
-                    "-frames:v",
-                    "1",
-                    "-vf",
-                    &format!("scale={max_width}:-1:flags=lanczos"),
-                    "-f",
-                    "image2pipe",
-                    "-c:v",
-                    "png",
-                    "-",
-                ])
-                .stdin(Stdio::null())
-                .output()
-                .await
-                .map_err(|e| {
-                    tracing::warn!("Failed to run ffmpeg: {e}");
-                    AppError::InternalServerError("Failed to generate thumbnail".into())
-                })?;
+            let output = program::output(
+                Command::new("ffmpeg")
+                    .args(["-hide_banner", "-loglevel", "error", "-ss", seek, "-i"])
+                    .arg(filepath)
+                    .args([
+                        "-frames:v",
+                        "1",
+                        "-vf",
+                        &format!("scale={max_width}:-1:flags=lanczos"),
+                        "-f",
+                        "image2pipe",
+                        "-c:v",
+                        "png",
+                        "-",
+                    ]),
+            )
+            .await
+            .map_err(|e| {
+                tracing::warn!("Failed to run ffmpeg: {e}");
+                AppError::InternalServerError("Failed to generate thumbnail".into())
+            })?;
 
             if output.status.success() && !output.stdout.is_empty() {
                 return Ok(output.stdout);
@@ -192,27 +218,27 @@ impl VideoService {
     /// filter graph, so no -vf scaling can be added here. Older versions return
     /// a single tile, which callers detect by aspect ratio.
     pub async fn decode_still_ppm(filepath: &str) -> Result<Vec<u8>, AppError> {
-        let output = Command::new("ffmpeg")
-            .args(["-hide_banner", "-loglevel", "error", "-i"])
-            .arg(filepath)
-            .args([
-                "-frames:v",
-                "1",
-                "-f",
-                "image2pipe",
-                "-c:v",
-                "ppm",
-                "-pix_fmt",
-                "rgb24",
-                "-",
-            ])
-            .stdin(Stdio::null())
-            .output()
-            .await
-            .map_err(|e| {
-                tracing::warn!("Failed to run ffmpeg: {e}");
-                AppError::InternalServerError("Failed to decode image".into())
-            })?;
+        let output = program::output(
+            Command::new("ffmpeg")
+                .args(["-hide_banner", "-loglevel", "error", "-i"])
+                .arg(filepath)
+                .args([
+                    "-frames:v",
+                    "1",
+                    "-f",
+                    "image2pipe",
+                    "-c:v",
+                    "ppm",
+                    "-pix_fmt",
+                    "rgb24",
+                    "-",
+                ]),
+        )
+        .await
+        .map_err(|e| {
+            tracing::warn!("Failed to run ffmpeg: {e}");
+            AppError::InternalServerError("Failed to decode image".into())
+        })?;
 
         if output.status.success() && !output.stdout.is_empty() {
             return Ok(output.stdout);
@@ -238,6 +264,15 @@ impl VideoService {
             }
         }
         None
+    }
+}
+
+/// A file that is removed unless it is renamed first.
+struct Partial(PathBuf);
+
+impl Drop for Partial {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
     }
 }
 

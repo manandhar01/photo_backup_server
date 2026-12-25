@@ -4,7 +4,7 @@ use axum::{
     routing::get,
     Router,
 };
-use mainstay::health::Health;
+use mainstay::{health::Health, serve::Stop};
 use sqlx::{postgres::PgPoolOptions, PgPool};
 use std::{
     net::{IpAddr, SocketAddr},
@@ -16,20 +16,14 @@ use tokio_util::task::TaskTracker;
 use tower_http::cors::CorsLayer;
 
 use crate::album::routes::album_routes;
-use crate::auth::{
-    routes::auth_routes,
-    services::{AttemptLimits, RefreshTokenService},
-};
-use crate::backup::services::{BackupConfig, BackupService};
+use crate::auth::{routes::auth_routes, services::AttemptLimits};
+use crate::backup::services::BackupConfig;
 use crate::config::{Settings, TokenSettings};
 use crate::device::routes::device_routes;
 use crate::errors::app_error::AppError;
 use crate::media::routes::{media_file_routes, media_routes};
-use crate::media::services::{
-    CaptureDateService, CleanupService, DateQueue, FinishService, LocationService, PlaybackQueue,
-    PlaybackService, SimilarService, ThumbnailService, TrashService, UploadFinisher,
-};
-use crate::storage::{routes::storage_routes, services::IntegrityService};
+use crate::media::services::{DateQueue, PlaybackQueue, UploadFinisher};
+use crate::storage::routes::storage_routes;
 use crate::test::routes::test_routes;
 use crate::user::{models::UserModel, routes::user_routes};
 use crate::utility::request_limits::{self, ANSWER_WITHIN, LONGEST_PAUSE};
@@ -62,7 +56,14 @@ pub struct AppState {
     pub trusted_proxies: Vec<IpAddr>,
     /// Whether anyone may register, not only the first account (ALLOW_REGISTRATION).
     pub allow_registration: bool,
-    /// Ordinary requests being worked on (see `request_limits`).
+    /// How long the chunks of an unfinished upload are kept.
+    pub upload_temp_ttl: Duration,
+    /// Whether videos get browser-friendly copies (VIDEO_CONVERSION).
+    pub video_conversion: bool,
+    /// Set when the server begins to stop: background work ends then.
+    pub stop: Stop,
+    /// What the server waits for before it ends: ordinary requests being worked on (see
+    /// `request_limits`), uploads being finished, and scans and backups started by hand.
     pub changes: TaskTracker,
     /// Attempts to sign in and to register.
     pub attempts: Arc<AttemptLimits>,
@@ -100,29 +101,19 @@ pub async fn migrate(pool: &sqlx::PgPool) -> Result<(), sqlx::migrate::MigrateEr
     sqlx::migrate!().run(pool).await
 }
 
-/// The router, and the work to wait for when the server stops.
-pub async fn create_app(settings: Settings) -> (Router, TaskTracker) {
-    let pool = match PgPoolOptions::new()
+/// Connects to the database, brings it up to date and builds the router.
+pub async fn create_app(settings: Settings, stop: Stop) -> Result<(Router, Arc<AppState>), String> {
+    let pool = PgPoolOptions::new()
         .max_connections(10)
         // The default, 30 s, is as long as the phone app waits: it would never get the answer.
         .acquire_timeout(std::time::Duration::from_secs(10))
         .connect(settings.database_url.expose())
         .await
-    {
-        Ok(pool) => {
-            tracing::info!("Connection to the database is successful");
-            pool
-        }
-        Err(err) => {
-            tracing::error!("Failed to connect to the database: {err}");
-            std::process::exit(1)
-        }
-    };
-
-    if let Err(e) = migrate(&pool).await {
-        tracing::error!("Could not update the database, so the server didn't start: {e}");
-        std::process::exit(1)
-    }
+        .map_err(|e| format!("can't connect to the database: {e}"))?;
+    tracing::info!("Connection to the database is successful");
+    migrate(&pool)
+        .await
+        .map_err(|e| format!("can't update the database: {e}"))?;
 
     let state = Arc::new(AppState {
         db: pool,
@@ -140,6 +131,9 @@ pub async fn create_app(settings: Settings) -> (Router, TaskTracker) {
         admin_emails: settings.admin_emails,
         trusted_proxies: settings.trusted_proxies,
         allow_registration: settings.allow_registration,
+        upload_temp_ttl: settings.upload_temp_ttl,
+        video_conversion: settings.video_conversion,
+        stop,
         changes: TaskTracker::new(),
         attempts: Default::default(),
     });
@@ -147,62 +141,8 @@ pub async fn create_app(settings: Settings) -> (Router, TaskTracker) {
         tracing::info!("ADMIN_EMAILS is not set: nobody can see the family backup overview");
     }
 
-    // Must run before a scan can start, or a scan stopped by the last
-    // shutdown would block new ones forever.
-    match IntegrityService::mark_interrupted(&state.db).await {
-        Ok(0) => {}
-        Ok(n) => tracing::warn!("Marked {n} interrupted integrity scan(s) as failed"),
-        Err(e) => tracing::error!("Could not reset interrupted integrity scans: {e}"),
-    }
-    match BackupService::mark_interrupted(&state.db).await {
-        Ok(0) => {}
-        Ok(n) => tracing::warn!("Marked {n} interrupted backup(s) as failed"),
-        Err(e) => tracing::error!("Could not reset interrupted backups: {e}"),
-    }
-
-    // Started here rather than in build_router so tests don't spawn them.
-    RefreshTokenService::spawn_cleanup(state.db.clone());
-    CleanupService::spawn_upload_temp_sweeper(state.upload_dir.clone(), settings.upload_temp_ttl);
-    FinishService::spawn_worker(state.clone());
-    ThumbnailService::spawn_upgrade(state.db.clone(), state.upload_dir.clone());
-    LocationService::spawn_backfill(state.db.clone());
-    CaptureDateService::spawn_worker(state.db.clone(), state.dates.clone(), state.timezone);
-    SimilarService::spawn_backfill(state.db.clone(), state.upload_dir.clone());
-    if settings.video_conversion {
-        PlaybackService::spawn_worker(
-            state.db.clone(),
-            state.upload_dir.clone(),
-            state.playback.clone(),
-        );
-    } else {
-        tracing::info!("VIDEO_CONVERSION is off: videos are streamed as stored");
-    }
-    TrashService::spawn_purger(
-        state.db.clone(),
-        state.upload_dir.clone(),
-        state.trash_retention_days,
-    );
-    if let Some(interval) = state.integrity_scan_interval {
-        IntegrityService::spawn_scheduler(state.db.clone(), state.upload_dir.clone(), interval);
-    }
-    match &state.backup {
-        Some(config) => {
-            tracing::info!("Backups go to {}", config.dir.display());
-            if let Some(interval) = config.interval {
-                BackupService::spawn_scheduler(
-                    state.db.clone(),
-                    state.upload_dir.clone(),
-                    config.clone(),
-                    interval,
-                );
-            }
-        }
-        None => tracing::warn!("BACKUP_DIR is not set: the server is not backing itself up"),
-    }
-
-    let changes = state.changes.clone();
-    let router = build_router(state).layer(cors_layer(settings.frontend_origins));
-    (router, changes)
+    let router = build_router(state.clone()).layer(cors_layer(settings.frontend_origins));
+    Ok((router, state))
 }
 
 pub fn build_router(state: Arc<AppState>) -> Router {

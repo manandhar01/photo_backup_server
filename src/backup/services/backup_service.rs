@@ -1,21 +1,20 @@
 use chrono::Utc;
 use mainstay::secret::Secret;
+use mainstay::serve::Stop;
 use std::{
     path::{Path, PathBuf},
-    process::Stdio,
     time::Duration,
 };
 use tokio::{fs, process::Command};
 
+use crate::app::AppState;
 use crate::backup::services::{
     file_sync::{self, SyncStats, REMOVED_DIR},
     PgAddress,
 };
 use crate::errors::app_error::AppError;
 use crate::storage::dtos::BackupRunDto;
-
-/// How often the scheduler checks whether a backup is due.
-const SCHEDULER_TICK: Duration = Duration::from_secs(60 * 60);
+use crate::utility::program;
 
 const DUMP_PREFIX: &str = "photo_backup-";
 const DUMP_SUFFIX: &str = ".dump";
@@ -52,7 +51,8 @@ pub struct BackupConfig {
 pub struct BackupService {}
 
 impl BackupService {
-    /// Marks backups left running by a previous process as failed.
+    /// Marks the running backup as failed: when the server stops, and at the next start in case
+    /// it couldn't then.
     pub async fn mark_interrupted(pool: &sqlx::PgPool) -> Result<u64, sqlx::Error> {
         let result = sqlx::query!(
             r#"update backup_runs
@@ -77,28 +77,30 @@ impl BackupService {
             })
     }
 
-    /// Starts a backup in the background. Conflict if one is running.
-    pub async fn spawn_backup(
-        pool: sqlx::PgPool,
-        upload_dir: PathBuf,
-        config: BackupConfig,
-    ) -> Result<i32, AppError> {
-        let run_id = Self::start(&pool).await?;
-        tokio::spawn(async move { Self::run(&pool, &upload_dir, &config, run_id).await });
-        Ok(run_id)
-    }
-
     /// Performs a backup started with `start` and records how it went.
-    /// Returns whether it completed.
-    pub async fn run(
-        pool: &sqlx::PgPool,
-        upload_dir: &Path,
-        config: &BackupConfig,
-        run_id: i32,
-    ) -> bool {
+    /// Returns whether it completed. It ends early when the server stops; what it copied until
+    /// then is kept, so the next one has less to do.
+    pub async fn run(state: &AppState, config: &BackupConfig, run_id: i32) -> bool {
+        let pool = &state.db;
         tracing::info!("Backup {run_id} started");
 
-        match Self::back_up(upload_dir, config).await {
+        let result = tokio::select! {
+            biased;
+            () = state.stop.stopped() => None,
+            result = Self::back_up(&state.upload_dir, config, &state.stop) => Some(result),
+        };
+        let result = match result {
+            Some(Err(_)) if program::is_stopping(&state.stop).await => None,
+            result => result,
+        };
+        let Some(result) = result else {
+            tracing::warn!("Backup {run_id} interrupted: the server is stopping");
+            if let Err(e) = Self::mark_interrupted(pool).await {
+                tracing::error!("Could not record that backup {run_id} was interrupted: {e}");
+            }
+            return false;
+        };
+        match result {
             Ok(stats) => {
                 tracing::info!(
                     "Backup {run_id} finished: {} file(s) copied ({} bytes), {} moved to removed/",
@@ -143,12 +145,17 @@ impl BackupService {
     }
 
     /// The backup itself. Errors are messages fit to show users (no paths).
-    async fn back_up(upload_dir: &Path, config: &BackupConfig) -> Result<SyncStats, String> {
+    async fn back_up(
+        upload_dir: &Path,
+        config: &BackupConfig,
+        stop: &Stop,
+    ) -> Result<SyncStats, String> {
         let db_dir = config.dir.join("db");
         fs::create_dir_all(&db_dir)
             .await
             .map_err(|e| format!("Couldn't create the backup folder: {e}"))?;
 
+        Self::remove_partial_dumps(&db_dir).await;
         // The database first: files uploaded during the copy are then extra
         // (harmless), never missing from a restore.
         Self::dump_database(config, &db_dir).await?;
@@ -158,11 +165,12 @@ impl BackupService {
         let removed = config.dir.join(REMOVED_DIR);
         let keep_days = config.keep_removed_days;
         let upload_dir = upload_dir.to_path_buf();
+        let stop = stop.clone();
 
         let stats = tokio::task::spawn_blocking(move || {
             let today = file_sync::today();
-            let stats =
-                file_sync::sync(&upload_dir, &files, &removed, today).map_err(|e| e.to_string())?;
+            let stats = file_sync::sync(&upload_dir, &files, &removed, today, &stop)
+                .map_err(|e| e.to_string())?;
             if let Err(e) = file_sync::purge_removed(&removed, keep_days, today) {
                 tracing::warn!("Could not purge old removed files from the backup: {e}");
             }
@@ -191,20 +199,17 @@ impl BackupService {
             .ok_or("Copying the database failed: DATABASE_URL isn't a database address")?;
         let mut command = Command::new(&config.pg_dump);
         address.apply(&mut command);
-        let output = command
+        command
             .arg("--format=custom")
             .arg("--no-owner")
             .arg("--file")
-            .arg(&part)
-            .stdin(Stdio::null())
-            .output()
-            .await
-            .map_err(|e| {
-                format!(
-                    "Couldn't run {} to copy the database ({e}). Is PostgreSQL's pg_dump installed?",
-                    config.pg_dump
-                )
-            })?;
+            .arg(&part);
+        let output = program::output(&mut command).await.map_err(|e| {
+            format!(
+                "Couldn't run {} to copy the database ({e}). Is PostgreSQL's pg_dump installed?",
+                config.pg_dump
+            )
+        })?;
 
         if !output.status.success() {
             let _ = fs::remove_file(&part).await;
@@ -222,6 +227,22 @@ impl BackupService {
             .map_err(|e| format!("Couldn't save the database copy: {e}"))?;
 
         Ok(path)
+    }
+
+    /// Removes what a backup that was cut off left of its dump. Only one runs at a time.
+    async fn remove_partial_dumps(db_dir: &Path) {
+        let Ok(mut entries) = fs::read_dir(db_dir).await else {
+            return;
+        };
+        while let Ok(Some(entry)) = entries.next_entry().await {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let dump = name.strip_suffix(".part").unwrap_or_default();
+            if dump.starts_with(DUMP_PREFIX) && dump.ends_with(DUMP_SUFFIX) {
+                if let Err(e) = fs::remove_file(entry.path()).await {
+                    tracing::warn!("Could not remove unfinished database copy {name}: {e}");
+                }
+            }
+        }
     }
 
     /// Keeps the newest `keep` dumps. Only files this service names are touched.
@@ -248,39 +269,25 @@ impl BackupService {
         }
     }
 
-    /// Runs a backup whenever `interval` has passed since the last completed
-    /// one (checked hourly, and right away at startup).
-    pub fn spawn_scheduler(
-        pool: sqlx::PgPool,
-        upload_dir: PathBuf,
-        config: BackupConfig,
-        interval: Duration,
-    ) {
-        tokio::spawn(async move {
-            let mut tick = tokio::time::interval(SCHEDULER_TICK);
-            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-
-            loop {
-                tick.tick().await;
-
-                match Self::is_due(&pool, interval).await {
-                    Ok(true) => {}
-                    Ok(false) => continue,
-                    Err(e) => {
-                        tracing::warn!("Could not check when the last backup ran: {e}");
-                        continue;
-                    }
-                }
-
-                match Self::start(&pool).await {
-                    Ok(run_id) => {
-                        Self::run(&pool, &upload_dir, &config, run_id).await;
-                    }
-                    Err(AppError::Conflict(_)) => {}
-                    Err(e) => tracing::warn!("Could not start the backup: {e:?}"),
-                }
+    /// Runs a backup if BACKUP_INTERVAL_HOURS have passed since the last completed one.
+    pub async fn run_if_due(state: &AppState) -> Result<(), AppError> {
+        let Some(config) = &state.backup else {
+            return Ok(());
+        };
+        let Some(interval) = config.interval else {
+            return Ok(());
+        };
+        if !Self::is_due(&state.db, interval).await? {
+            return Ok(());
+        }
+        match Self::start(&state.db).await {
+            Ok(run_id) => {
+                Self::run(state, config, run_id).await;
+                Ok(())
             }
-        });
+            Err(AppError::Conflict(_)) => Ok(()), // started by hand; let it finish
+            Err(e) => Err(e),
+        }
     }
 
     async fn is_due(pool: &sqlx::PgPool, interval: Duration) -> Result<bool, sqlx::Error> {

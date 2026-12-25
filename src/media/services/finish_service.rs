@@ -132,7 +132,8 @@ impl UploadFinisher {
                     let (tx, rx) = watch::channel(None);
                     running.insert(dir.clone(), rx.clone());
                     let (shared, state, user) = (self.0.clone(), state.clone(), user.clone());
-                    tokio::spawn(async move {
+                    let tasks = state.changes.clone();
+                    tasks.spawn(async move {
                         let work = {
                             let (dir, user) = (dir.clone(), user.clone());
                             // Stored rows name who added them, as in a request.
@@ -737,12 +738,21 @@ impl FinishService {
         last_modified: Option<chrono::DateTime<chrono::Utc>>,
         timezone: chrono_tz::Tz,
     ) -> Result<MediaMetadataModel, AppError> {
+        let file = filepath.clone();
+        let mime_type = blocking(move || {
+            Ok(infer::get_from_path(&file)?
+                .map(|t| t.mime_type().to_string())
+                .unwrap_or_else(|| "application/octet-stream".to_string()))
+        })
+        .await?;
+        let probe = if mime_type.starts_with("video/") {
+            VideoService::probe(&filepath).await?
+        } else {
+            None
+        };
+
         blocking(move || {
             let path = filepath.to_string_lossy().to_string();
-
-            let mime_type = infer::get_from_path(&filepath)?
-                .map(|t| t.mime_type().to_string())
-                .unwrap_or_else(|| "application/octet-stream".to_string());
 
             let size = std::fs::metadata(&filepath)?.len() as i64;
 
@@ -758,10 +768,10 @@ impl FinishService {
 
             let dates = if mime_type.starts_with("image/") {
                 PhotoService::extract_photo_metadata(&path, &mut metadata)
-            } else if mime_type.starts_with("video/") {
-                VideoService::extract_video_metadata(&path, &mut metadata)
             } else {
-                FileDates::default()
+                probe.map_or_else(FileDates::default, |probe| {
+                    VideoService::extract_video_metadata(probe, &mut metadata)
+                })
             };
             CaptureDateService::apply(&mut metadata, dates, timezone);
             metadata.subtypes = DeviceDetailsService::guess_subtypes(
@@ -791,21 +801,17 @@ impl FinishService {
     }
 
     /// Finishes what earlier requests, or a stopped server, left complete: now, and then as
-    /// each upload's next try is due.
-    pub fn spawn_worker(state: Arc<AppState>) {
-        tokio::spawn(async move {
-            Self::recover_old_folders(&state.upload_dir).await;
-            let mut tick = tokio::time::interval(RETRY_TICK);
-            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-            loop {
-                tick.tick().await;
-                match Self::finish_leftovers(&state, SETTLED).await {
-                    Ok(0) => {}
-                    Ok(n) => tracing::info!("Finished {n} upload(s) left complete"),
-                    Err(e) => tracing::warn!("Looking for unfinished uploads failed: {e:?}"),
-                }
+    /// each upload's next try is due. Never ends.
+    pub async fn finish_all_leftovers(state: Arc<AppState>) -> Result<(), AppError> {
+        Self::recover_old_folders(&state.upload_dir).await;
+        loop {
+            match Self::finish_leftovers(&state, SETTLED).await {
+                Ok(0) => {}
+                Ok(n) => tracing::info!("Finished {n} upload(s) left complete"),
+                Err(e) => tracing::warn!("Looking for unfinished uploads failed: {e:?}"),
             }
-        });
+            tokio::time::sleep(RETRY_TICK).await;
+        }
     }
 
     /// Finishes every complete upload whose next try is due; returns how many. `settled`: how

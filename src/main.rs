@@ -17,6 +17,7 @@ mod storage;
 mod test;
 mod user;
 mod utility;
+mod workers;
 
 use crate::{app::create_app, config::Settings, utility::request_limits};
 
@@ -26,7 +27,7 @@ const KEEP_CONNECTIONS: Duration = Duration::from_secs(130);
 
 // Stopping: all of it within the 10 seconds after which Docker ends the process.
 const OPEN_REQUESTS: Duration = Duration::from_secs(5);
-const UNFINISHED_CHANGES: Duration = Duration::from_secs(3);
+const UNFINISHED_WORK: Duration = Duration::from_secs(3);
 const THE_REST: Duration = Duration::from_millis(500);
 
 fn main() -> ExitCode {
@@ -57,21 +58,31 @@ fn main() -> ExitCode {
 async fn run() -> Result<(), String> {
     let settings = Settings::from_env()?;
     let port = settings.port;
-    let (app, changes) = create_app(settings).await;
+    let stop = Stop::on_signal().map_err(|e| e.to_string())?;
+    let (app, state) = tokio::select! {
+        biased;
+        () = stop.stopped() => return Ok(()),
+        created = create_app(settings, stop.clone()) => created?,
+    };
 
     let cant_listen = |e: io::Error| format!("can't listen on port {port}: {e}");
     let listener = TcpListener::bind(("0.0.0.0", port))
         .await
         .map_err(cant_listen)?;
-    let stop = Stop::on_signal().map_err(|e| e.to_string())?;
+    // Not before the port is ours: another server may be running, with work of its own.
+    let workers = workers::start(&state).await;
     tracing::info!("Listening on port {port}");
 
-    Server::new(listener, app)
+    let served = Server::new(listener, app)
         .header_timeout(KEEP_CONNECTIONS)
         .drain(OPEN_REQUESTS)
-        .run(stop)
-        .await
-        .map_err(|e| e.to_string())?;
-    request_limits::finish(changes, UNFINISHED_CHANGES).await;
-    Ok(())
+        .run(stop.clone())
+        .await;
+    // Background work ends at the signal; this is for a server that ended by itself.
+    stop.stop();
+    tokio::join!(
+        request_limits::finish(state.changes.clone(), UNFINISHED_WORK),
+        workers.stop(UNFINISHED_WORK),
+    );
+    served.map_err(|e| e.to_string())
 }
