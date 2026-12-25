@@ -26,7 +26,6 @@ use tokio::{fs, sync::watch};
 
 use crate::app::AppState;
 use crate::auth::services::AuthService;
-use crate::config::get_default_timezone;
 use crate::errors::app_error::AppError;
 use crate::media::{
     enums::media_type_enum::MediaTypeEnum,
@@ -490,6 +489,7 @@ impl FinishService {
             whole.clone(),
             note.original_file_name.clone(),
             note.last_modified,
+            state.timezone,
         )
         .await?;
         let hash = metadata.hash.clone().ok_or_else(AppError::internal)?;
@@ -735,6 +735,7 @@ impl FinishService {
         filepath: PathBuf,
         original_filename: String,
         last_modified: Option<chrono::DateTime<chrono::Utc>>,
+        timezone: chrono_tz::Tz,
     ) -> Result<MediaMetadataModel, AppError> {
         blocking(move || {
             let path = filepath.to_string_lossy().to_string();
@@ -762,7 +763,7 @@ impl FinishService {
             } else {
                 FileDates::default()
             };
-            CaptureDateService::apply(&mut metadata, dates, get_default_timezone());
+            CaptureDateService::apply(&mut metadata, dates, timezone);
             metadata.subtypes = DeviceDetailsService::guess_subtypes(
                 metadata.original_filename.as_deref().unwrap_or_default(),
                 &mime_type,
@@ -933,7 +934,8 @@ mod tests {
     async fn a_file_that_cannot_be_read_and_hashed_is_not_accepted() {
         let dir = tempfile::tempdir().unwrap();
         for path in [dir.path().to_path_buf(), dir.path().join("missing")] {
-            let result = FinishService::extract_metadata(path, "a.png".into(), None).await;
+            let result =
+                FinishService::extract_metadata(path, "a.png".into(), None, chrono_tz::UTC).await;
             assert!(result.is_err());
         }
     }

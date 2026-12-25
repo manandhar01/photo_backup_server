@@ -11,7 +11,6 @@ use chrono_tz::Tz;
 use regex::Regex;
 use tokio::sync::Notify;
 
-use crate::config::get_default_timezone;
 use crate::errors::app_error::AppError;
 use crate::media::{
     enums::media_type_enum::MediaTypeEnum,
@@ -187,10 +186,10 @@ impl CaptureDateService {
     /// Works dates out again, in the background, for media whose
     /// `dates_checked_at` is null: media stored before dates were read this
     /// way, and media whose phone details changed (`queue` wakes it).
-    pub fn spawn_worker(pool: sqlx::PgPool, queue: DateQueue) {
+    pub fn spawn_worker(pool: sqlx::PgPool, queue: DateQueue, tz: chrono_tz::Tz) {
         tokio::spawn(async move {
             loop {
-                match Self::run_pending(&pool).await {
+                match Self::run_pending(&pool, tz).await {
                     Ok(0) => {}
                     Ok(n) => tracing::info!("Worked out capture dates for {n} item(s)"),
                     Err(e) => tracing::warn!("Capture date worker: {e:?}"),
@@ -205,8 +204,7 @@ impl CaptureDateService {
     /// date is never worked out without the file's own tags. A date already
     /// known is never replaced by none: if nothing in the file or its clues
     /// gives one, the old date stays. Returns how many were updated.
-    pub async fn run_pending(pool: &sqlx::PgPool) -> Result<usize, AppError> {
-        let tz = get_default_timezone();
+    pub async fn run_pending(pool: &sqlx::PgPool, tz: chrono_tz::Tz) -> Result<usize, AppError> {
         let mut updated = 0;
         let mut after = 0;
         // One row per query, so media added or deleted meanwhile is seen.
