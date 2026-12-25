@@ -98,6 +98,9 @@ accounts whose emails differ only in letter case, the server doesn't start. It l
 changes nothing: give all but one of them another email (`update users set email = '...' where id =
 ...`), then start it again.
 
+**Errors** are JSON: `{"message": "name is required", "status": 422, "code": "FORM_ERROR"}`. `message`
+is for people and may change; programs should use the HTTP status or `code`. Only `416` has no body.
+
 **Registering.** The first account can always be registered; after that registration is closed
 (`403`) unless `ALLOW_REGISTRATION=true`. So register your own account right after the first start,
 before others can reach the server. Deleting accounts doesn't open it again.

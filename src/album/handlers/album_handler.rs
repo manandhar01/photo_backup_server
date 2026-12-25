@@ -1,8 +1,4 @@
-use axum::{
-    extract::{Path, State},
-    http::StatusCode,
-    Extension, Json,
-};
+use axum::{extract::State, http::StatusCode, Extension};
 use std::sync::Arc;
 
 use crate::album::{
@@ -14,6 +10,7 @@ use crate::album::{
 };
 use crate::app::AppState;
 use crate::errors::app_error::AppError;
+use crate::errors::extract::{Json, Path};
 use crate::media::{
     dtos::{
         MediaListPayloadDto, MediaListResponseDto, MediaTimelinePayloadDto,

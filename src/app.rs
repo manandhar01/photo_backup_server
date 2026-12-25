@@ -208,6 +208,8 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .merge(album_routes(state.clone()))
         .merge(device_routes(state.clone()))
         .merge(storage_routes(state))
+        .fallback(async || AppError::NotFound("Not found".into()))
+        .method_not_allowed_fallback(async || AppError::MethodNotAllowed)
 }
 
 pub(crate) fn cors_layer() -> CorsLayer {

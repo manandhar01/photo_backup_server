@@ -9,8 +9,14 @@ pub enum AppError {
     /// Signed in, but not allowed (e.g. admin only).
     Forbidden(String),
     NotFound(String),
+    /// The address exists, but not for this method.
+    MethodNotAllowed,
     Conflict(String),
     PayloadTooLarge(String),
+    /// A JSON body sent as something else.
+    UnsupportedMediaType,
+    /// A JSON body with a missing or wrong field.
+    WrongForm(String),
     RangeNotSatisfiable(u64),
     /// The server is too low on disk space to accept more data.
     InsufficientStorage(String),
@@ -45,7 +51,8 @@ impl IntoResponse for AppError {
         }
 
         if let AppError::TooManyRequests(wait) = self {
-            let seconds = wait.as_secs().max(1);
+            // Rounded up: a client that comes back early is refused again.
+            let seconds = wait.as_millis().div_ceil(1000).max(1) as u64;
             let mut response = ErrorResponseDto::from(self).into_response();
             response
                 .headers_mut()
