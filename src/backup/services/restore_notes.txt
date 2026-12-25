@@ -16,10 +16,17 @@ To restore onto a new or repaired server:
 1. Stop the photo backup server.
 
 2. Restore the database into an empty database (create it first if
-   needed). Use the newest dump unless you need an older state:
+   needed). Use the newest dump unless you need an older state. HOST,
+   PORT and USER are those in the server's DATABASE_URL, and so is the
+   name of the database, here photo_backup:
 
-     createdb photo_backup
-     pg_restore --no-owner --dbname "$DATABASE_URL" db/photo_backup-<time>.dump
+     createdb -h HOST -p PORT -U USER photo_backup
+     pg_restore --no-owner -h HOST -p PORT -U USER -d photo_backup \
+       db/photo_backup-<time>.dump
+
+   Both ask for the database password if one is needed. Don't pass them
+   DATABASE_URL itself: they refuse some addresses the server accepts,
+   and other users of the machine could read the password in it.
 
    To overwrite an existing database instead, add --clean --if-exists.
 

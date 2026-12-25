@@ -6,7 +6,10 @@ use std::{
 };
 use tokio::{fs, process::Command};
 
-use crate::backup::services::file_sync::{self, SyncStats, REMOVED_DIR};
+use crate::backup::services::{
+    file_sync::{self, SyncStats, REMOVED_DIR},
+    PgAddress,
+};
 use crate::errors::app_error::AppError;
 use crate::storage::dtos::BackupRunDto;
 
@@ -32,7 +35,7 @@ pub struct BackupConfig {
     pub keep_removed_days: u32,
     /// The `pg_dump` program, by name or path.
     pub pg_dump: String,
-    /// Connection string passed to `pg_dump`.
+    /// The server's own database address; see `PgAddress` for what `pg_dump` gets.
     pub database_url: String,
 }
 
@@ -183,13 +186,15 @@ impl BackupService {
         let path = db_dir.join(&name);
         let part = db_dir.join(format!("{name}.part"));
 
-        let output = Command::new(&config.pg_dump)
+        let address = PgAddress::parse(&config.database_url)
+            .ok_or("Copying the database failed: DATABASE_URL isn't a database address")?;
+        let mut command = Command::new(&config.pg_dump);
+        address.apply(&mut command);
+        let output = command
             .arg("--format=custom")
             .arg("--no-owner")
             .arg("--file")
             .arg(&part)
-            .arg("--dbname")
-            .arg(&config.database_url)
             .stdin(Stdio::null())
             .output()
             .await
@@ -202,9 +207,10 @@ impl BackupService {
 
         if !output.status.success() {
             let _ = fs::remove_file(&part).await;
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            // The first line names the problem (e.g. a version mismatch)
-            // without echoing the connection string.
+            // pg_dump doesn't get the password where it could repeat it; this is for a
+            // PG_DUMP_PATH that is a script and does.
+            let stderr = address.redact(&String::from_utf8_lossy(&output.stderr));
+            // The first line names the problem (e.g. a version mismatch).
             let first = stderr.lines().next().unwrap_or("unknown error").trim();
             tracing::error!("pg_dump failed: {stderr}");
             return Err(format!("Copying the database failed: {first}"));

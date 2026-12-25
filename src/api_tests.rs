@@ -20,7 +20,7 @@ use tempfile::TempDir;
 use tower::ServiceExt;
 
 use crate::app::{build_router, AppState};
-use crate::backup::services::BackupConfig;
+use crate::backup::services::{BackupConfig, PgAddress};
 
 static INIT: Once = Once::new();
 
@@ -2733,6 +2733,37 @@ async fn backup_reports_when_it_is_off_or_failing(pool: PgPool) {
     assert!(!backup_dir.path().join("files").exists());
 }
 
+#[cfg(unix)]
+#[sqlx::test(migrations = "./migrations")]
+async fn backup_keeps_the_database_password_to_itself(pool: PgPool) {
+    use std::os::unix::fs::PermissionsExt;
+
+    // A pg_dump that notes how it was called, and fails repeating all of it.
+    let tools = tempfile::tempdir().unwrap();
+    let (pg_dump, seen) = (tools.path().join("pg_dump"), tools.path().join("seen"));
+    let script = format!(
+        "#!/bin/sh\necho \"$@\" | tee '{}' >&2\nexit 1\n",
+        seen.display()
+    );
+    std::fs::write(&pg_dump, script).unwrap();
+    std::fs::set_permissions(&pg_dump, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let dir = tools.path().join("backup");
+    let make = move |_: &Path| {
+        let url = "postgres://me:hunter22@db.invalid/photos?schema=public";
+        backup_config(&dir, url.into(), pg_dump.to_str().unwrap())
+    };
+    let app = build_test_app(pool, 0, Some(&make));
+    let (bob, _) = app.user("bob").await;
+
+    let status = app.backup(&bob).await;
+    assert_eq!(status["backup"]["last"]["status"], "failed", "{status}");
+    assert!(!status.to_string().contains("hunter22"), "{status}");
+    let arguments = std::fs::read_to_string(&seen).unwrap();
+    assert!(arguments.contains("db.invalid"), "{arguments}");
+    assert!(!arguments.contains("hunter22"), "{arguments}");
+}
+
 #[sqlx::test(migrations = "./migrations")]
 async fn backup_copies_database_and_files_and_can_be_restored(pool: PgPool) {
     if !pg_tools_usable(&pool).await {
@@ -2743,7 +2774,13 @@ async fn backup_copies_database_and_files_and_can_be_restored(pool: PgPool) {
     let database = current_database(&pool).await;
     let backup_dir = tempfile::tempdir().unwrap();
     let dir = backup_dir.path().to_path_buf();
-    let url = database_url_for(&database);
+    // The format in env.example; the PostgreSQL tools refuse `schema`.
+    let example_format = |database: &str| {
+        let url = database_url_for(database);
+        let and = if url.contains('?') { '&' } else { '?' };
+        format!("{url}{and}schema=public")
+    };
+    let url = example_format(&database);
     let make = move |_: &Path| backup_config(&dir, url.clone(), "pg_dump");
     let app = build_test_app(pool.clone(), 0, Some(&make));
     let (alice, _) = app.user("alice").await;
@@ -2797,10 +2834,15 @@ async fn backup_copies_database_and_files_and_can_be_restored(pool: PgPool) {
     .execute(&pool)
     .await
     .unwrap();
-    let out = std::process::Command::new("pg_restore")
-        .args(["--no-owner", "--dbname", &database_url_for(&restored)])
+    let mut restore = tokio::process::Command::new("pg_restore");
+    PgAddress::parse(&example_format(&restored))
+        .unwrap()
+        .apply(&mut restore);
+    let out = restore
+        .arg("--no-owner")
         .arg(&dumps[0])
         .output()
+        .await
         .unwrap();
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
