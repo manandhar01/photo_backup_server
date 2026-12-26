@@ -2,6 +2,7 @@
 
 How to start it is in the [README](../README.md#start-it).
 
+- [Docker](#docker)
 - [Settings](#settings)
 - [Accounts](#accounts)
 - [Reverse proxy](#reverse-proxy)
@@ -9,6 +10,125 @@ How to start it is in the [README](../README.md#start-it).
 - [Disks](#disks): when one is missing or replaced
 - [Integrity scans](#integrity-scans)
 - [Updating](#updating), [stopping](#stopping) and [monitoring](#monitoring)
+
+## Docker
+
+For a Linux server with PostgreSQL on the host and two disks, one for the photos and one for the
+backups. [`compose.example.yml`](../compose.example.yml) is the example these steps use.
+
+### First start
+
+1. **Make a user** that will own the files, and note its uid and gid:
+
+   ```bash
+   sudo useradd --system --no-create-home --shell /usr/sbin/nologin photo_backup
+   id photo_backup
+   ```
+
+2. **Mount both disks,** each on a folder of its own inside `/srv/photo-backup`:
+
+   ```bash
+   sudo mkdir -p /srv/photo-backup/photos-disk /srv/photo-backup/backup-disk
+   ```
+
+   Add them to `/etc/fstab`, with `nofail` so that the machine also starts without them, for example:
+
+   ```
+   LABEL=photos   /srv/photo-backup/photos-disk  ext4  defaults,nofail  0  2
+   LABEL=backups  /srv/photo-backup/backup-disk  ext4  defaults,nofail  0  2
+   ```
+
+3. **Check that they really are mounted** before going on. Each line must show its own disk, not the
+   system's:
+
+   ```bash
+   sudo systemctl daemon-reload && sudo mount -a
+   df -h /srv/photo-backup/photos-disk /srv/photo-backup/backup-disk
+   ```
+
+4. **Make a folder on each disk** for the server. Leave everything above it to root: then nothing can be
+   written there while a disk is missing.
+
+   ```bash
+   sudo mkdir /srv/photo-backup/photos-disk/uploads /srv/photo-backup/backup-disk/backups
+   sudo chown photo_backup: /srv/photo-backup/photos-disk/uploads /srv/photo-backup/backup-disk/backups
+   ```
+
+5. **Make the database.** PostgreSQL knows the user by its uid, so no password is needed:
+
+   ```bash
+   sudo -u postgres createuser photo_backup
+   sudo -u postgres createdb -O photo_backup photo_backup
+   ```
+
+6. **Fill in the settings:** `cp env.example .env` and `cp compose.example.yml compose.yml`. In `.env`,
+   set `APP_UID` and `APP_GID` from step 1, `JWT_SECRET`, and this in place of the `DATABASE_URL` there:
+
+   ```
+   DATABASE_URL="postgres://photo_backup@localhost/photo_backup?host=/run/postgresql"
+   ```
+
+   `host` is the folder of PostgreSQL's socket. The `localhost` before it isn't used, but has to be
+   there. `PORT`, `UPLOAD_DIR`, `BACKUP_DIR` and `TRUSTED_PROXIES` are set in `compose.yml`, which wins.
+
+7. **Start it:** `docker compose up -d --build`, then look at `docker compose logs`. It should say
+   that it set up both folders.
+
+8. **Register your own account now,** before setting up the reverse proxy. Until then only this machine
+   can reach the server, and the first account is the one that is always allowed:
+
+   ```bash
+   curl http://127.0.0.1:3000/auth/register -H 'Content-Type: application/json' \
+     -d '{"email": "you@example.com", "username": "you", "password": "a long password"}'
+   ```
+
+   Your shell may keep that line in its history; a space before `curl` avoids that in most.
+
+To update, get the new version and run `docker compose up -d --build` again.
+
+### Good to know
+
+- **Disks:** the container gets `/srv/photo-backup`, the folder that holds both mount points, with
+  `rslave`. That way a disk that is mounted later, or goes and comes back, is seen without a restart.
+  If you mount the disks' own folders into the container instead, it keeps the old disk after an
+  unmount, and has to be restarted. After a disk was unplugged, `sudo mount -a` mounts it again.
+- **Paths:** the database records where each photo is, so `UPLOAD_DIR` must stay the same inside the
+  container, also when you move a server that ran without Docker.
+- **A new, empty disk** ([when to do this](#disks)): make and `chown` its folder as in step 4, check it
+  with `df -h`, then:
+
+  ```bash
+  docker compose exec server photo_backup_server accept-folder uploads    # or: backups
+  ```
+
+  If the server isn't running: `docker compose run --rm server accept-folder uploads`.
+- **`TRUSTED_PROXIES`** is the proxy's address as the container sees it. For a proxy on the host that is
+  the gateway of the Docker network, not `127.0.0.1`. The example fixes the network's addresses so that
+  the gateway is known; `docker network inspect photo-backup_server` shows it. If the proxy is a
+  container on the same network, it's that container's address.
+- **Health:** the container counts as healthy as long as the server answers, also with `503` because the
+  database is down: restarting it wouldn't help. To hear about the database, watch `/health` itself.
+  If the database is down when the server starts, Docker starts it again until it's there.
+- **PostgreSQL's socket:** the container gets the folder `/run/postgresql`. On Debian that folder stays
+  when PostgreSQL restarts. If your system makes a new one, restart the container afterwards.
+- **A newer PostgreSQL:** the image has the `pg_dump` of PostgreSQL 18. Before moving to 19, run
+  `docker compose build --build-arg PG_MAJOR=19` and `docker compose up -d`, or backups fail.
+- **Nothing else is written:** uploads, conversions and `pg_dump` write only to the two folders, so
+  `/tmp` stays empty.
+
+### Restoring with Docker
+
+As [below](#restoring), with `docker compose stop` and `docker compose start`. Through the socket, the
+commands of step 2 are:
+
+```bash
+sudo -u postgres createdb -O photo_backup photo_backup
+sudo -u photo_backup pg_restore --no-owner -h /run/postgresql -U photo_backup -d photo_backup \
+  /srv/photo-backup/backup-disk/backups/db/photo_backup-<time>.dump
+sudo rsync -a /srv/photo-backup/backup-disk/backups/files/ /srv/photo-backup/photos-disk/uploads/
+```
+
+On a new machine, do steps 1 to 6 of the first start before, without the `createdb`.
 
 ## Settings
 
@@ -127,6 +247,9 @@ On an older PostgreSQL than the one backed up, `pg_restore` may report `unrecogn
 parameter` and exit with an error. The data is restored all the same. Any other error is real.
 
 ## Disks
+
+Use a folder on the disk, not the disk itself: a new ext4 disk has a `lost+found` folder that only root
+can read, and backups fail on it.
 
 A disk that isn't mounted usually leaves its empty mount folder behind, on the system disk. So that
 nothing is written there by mistake, the server keeps a small hidden file in each folder

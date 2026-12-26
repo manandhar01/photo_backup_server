@@ -41,6 +41,8 @@ These settings matter most:
 | `UPLOAD_DIR` | Where the photos are stored (default `./uploads`) |
 | `BACKUP_DIR` | A folder on another disk. Without it, the server doesn't back itself up |
 
+Or run it with [Docker](docs/running.md#docker) on a Linux server.
+
 ## More
 
 - [Running the server](docs/running.md): all settings, accounts, reverse proxy, updating

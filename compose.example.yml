@@ -1,0 +1,66 @@
+# An example for a Linux home server with PostgreSQL on the host. Copy it to compose.yml and follow
+# "Docker" in docs/running.md: the disks and the database have to be there first.
+name: photo-backup
+
+services:
+  server:
+    build: .
+    image: photo-backup-server
+    # The owner of the folders on the disks (APP_UID and APP_GID in .env).
+    user: "${APP_UID:-1000}:${APP_GID:-1000}"
+    env_file: .env
+    # These win over .env.
+    environment:
+      PORT: "3000"
+      # photos-disk and backup-disk are where the two disks are mounted.
+      UPLOAD_DIR: /srv/photo-backup/photos-disk/uploads
+      BACKUP_DIR: /srv/photo-backup/backup-disk/backups
+      # A reverse proxy on the host reaches the container from the network's gateway (below), so
+      # this is the address the server sees, not 127.0.0.1.
+      TRUSTED_PROXIES: 172.30.0.1
+    volumes:
+      # The folder that holds both mount points, not the two disks. Only so, and with rslave, does
+      # the container notice when a disk goes or comes back. The path is the same inside: the
+      # database records where each photo is, and what the docs say about the folders holds in both.
+      - type: bind
+        source: /srv/photo-backup
+        target: /srv/photo-backup
+        bind:
+          propagation: rslave
+          # Fail if it isn't there. Docker would make an empty one.
+          create_host_path: false
+      # The folder with PostgreSQL's socket, and not the socket: that is a new one after each
+      # restart of PostgreSQL.
+      - type: bind
+        source: /run/postgresql
+        target: /run/postgresql
+        read_only: true
+        bind:
+          create_host_path: false
+    networks: [server]
+    # Only for this machine: put a reverse proxy with HTTPS in front.
+    ports:
+      - "127.0.0.1:3000:3000"
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges=true"]
+    restart: unless-stopped
+    # The server needs up to 10 seconds; after this Docker ends it by force.
+    stop_grace_period: 20s
+    # Whether the server answers at all. 503 counts too: it only means that the database is down,
+    # and restarting the server doesn't help that.
+    healthcheck:
+      test: ["CMD", "curl", "-sS", "-o", "/dev/null", "--max-time", "5", "http://127.0.0.1:3000/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
+
+networks:
+  server:
+    ipam:
+      config:
+        # Fixed, so that the gateway is known. Change all three if something else uses it.
+        - subnet: 172.30.0.0/24
+          gateway: 172.30.0.1
