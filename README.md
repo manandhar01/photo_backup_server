@@ -22,7 +22,7 @@ You need:
 
 - [Rust](https://rustup.rs); `rustup` installs the right version by itself
 - PostgreSQL, with an empty database
-- `ffmpeg` 7.1 or newer, with `libx264`
+- `ffmpeg` 8.1 or newer, with `libx264`
 
 ```bash
 cp env.example .env    # fill it in, see below
@@ -40,6 +40,8 @@ These settings matter most:
 | `JWT_SECRET` | At least 32 random characters, from `openssl rand -hex 32`. Changing it signs every device out |
 | `UPLOAD_DIR` | Where the photos are stored (default `./uploads`) |
 | `BACKUP_DIR` | A folder on another disk. Without it, the server doesn't back itself up |
+
+Or run it with [Docker](docs/running.md#docker) on a Linux server.
 
 ## More
 

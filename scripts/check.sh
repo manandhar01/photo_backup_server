@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Everything that must pass before a merge; CI runs the same.
 #
-# Needs ffmpeg (7.1+, with libx264 and libx265), pg_dump, sqlx-cli, and a Postgres server
+# Needs ffmpeg (8.1+, with libx264 and libx265), pg_dump, sqlx-cli, and a Postgres server
 # whose user may create databases: the one in DATABASE_URL, or localhost:5432. Only that
 # server is used, never the database the address names: the checks get one of their own,
 # dropped at the end.

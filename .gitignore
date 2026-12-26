@@ -1,6 +1,7 @@
 /target
 /uploads
 /.env
+/compose.yml
 
 # macOS Finder metadata
 .DS_Store

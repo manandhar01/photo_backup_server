@@ -1,0 +1,14 @@
+# Only what the build needs goes in. So .env, uploads/, target/, .git and anything added later
+# stay out by themselves.
+*
+!.sqlx
+!build.rs
+!Cargo.lock
+!Cargo.toml
+!migrations
+!rust-toolchain.toml
+!src
+# What macOS adds, also when it packs or copies files.
+**/.DS_Store
+**/._*
+**/.env*

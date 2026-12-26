@@ -281,7 +281,7 @@ impl PhotoService {
         {
             tracing::warn!(
                 "ffmpeg decoded {filepath} as {}x{}, expected the aspect of {w}x{h}; \
-                     tiled HEIC needs ffmpeg 7.1 or newer",
+                     tiled HEIC needs ffmpeg 8.1 or newer",
                 img.width(),
                 img.height()
             );

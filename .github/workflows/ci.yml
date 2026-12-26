@@ -48,7 +48,7 @@ jobs:
       - uses: actions/checkout@v7
 
       # Ubuntu's packaged ffmpeg (6.x) can't assemble tiled HEIC (iPhone photos);
-      # that needs 7.1+. Use a static 9.1 build so the HEIC and video tests run.
+      # that needs 8.1+. Use a static 9.1 build so the HEIC and video tests run.
       - name: Install ffmpeg 9.1
         run: |
           curl -sSL -o /tmp/ffmpeg.tar.xz \
