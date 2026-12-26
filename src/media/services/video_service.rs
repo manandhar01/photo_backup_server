@@ -214,7 +214,7 @@ impl VideoService {
 
     /// Decodes a still image the `image` crate can't read (e.g. HEIC) to a
     /// full-size, upright PPM; callers resize. Tiled HEIC (what iPhones produce)
-    /// needs ffmpeg 7.1 or newer, which assembles the tiles with an internal
+    /// needs ffmpeg 8.1 or newer, which assembles the tiles with an internal
     /// filter graph, so no -vf scaling can be added here. Older versions return
     /// a single tile, which callers detect by aspect ratio.
     pub async fn decode_still_ppm(filepath: &str) -> Result<Vec<u8>, AppError> {

@@ -22,7 +22,7 @@ You need:
 
 - [Rust](https://rustup.rs); `rustup` installs the right version by itself
 - PostgreSQL, with an empty database
-- `ffmpeg` 7.1 or newer, with `libx264`
+- `ffmpeg` 8.1 or newer, with `libx264`
 
 ```bash
 cp env.example .env    # fill it in, see below
