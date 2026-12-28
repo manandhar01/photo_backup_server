@@ -7973,20 +7973,25 @@ async fn a_failed_update_says_what_to_do_but_no_value(pool: PgPool) {
 
     let failed = async |sql: &'static str| {
         let error = sqlx::raw_sql(sql).execute(&pool).await.unwrap_err();
-        crate::app::update_failed(&MigrateError::ExecuteMigration(error, 42))
+        crate::app::update_failed(MigrateError::ExecuteMigration(error, 42))
     };
     let text = failed("select 'Private'::int4").await;
-    assert!(!text.contains("Private"), "{text}");
-    assert!(text.contains("migration 42"), "{text}");
-    assert!(text.contains("code=22P02"), "{text}");
+    assert_eq!(
+        text,
+        "can't update the database: migration 42 failed: database error code=22P02"
+    );
 
     // Written by a migration, for the owner to read.
     let text = failed("do $$ begin raise exception 'Change these ids: 3, 4'; end $$").await;
-    assert!(text.contains("Change these ids: 3, 4"), "{text}");
+    assert_eq!(
+        text,
+        "can't update the database: migration 42: Change these ids: 3, 4"
+    );
     // From a newer version of the server.
-    let text = crate::app::update_failed(&MigrateError::VersionMissing(42));
-    assert!(
-        text.contains("migration 42 was previously applied"),
-        "{text}"
+    let text = crate::app::update_failed(MigrateError::VersionMissing(42));
+    assert_eq!(
+        text,
+        "can't update the database: migration 42 was previously applied but is missing in the \
+         resolved migrations"
     );
 }

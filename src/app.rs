@@ -119,33 +119,21 @@ pub async fn connect(settings: &Settings) -> Result<sqlx::PgPool, String> {
         .await
         .map_err(|e| format!("can't connect to the database: {}", cause::of_database(&e)))?;
     tracing::info!("Connection to the database is successful");
-    migrate(&pool).await.map_err(|e| update_failed(&e))?;
+    migrate(&pool).await.map_err(update_failed)?;
     Ok(pool)
 }
 
 /// Why the database couldn't be updated, for the log.
-pub(crate) fn update_failed(e: &MigrateError) -> String {
-    let why = match e {
-        MigrateError::Execute(e) => cause::of_database(e),
-        MigrateError::ExecuteMigration(e, version) => {
-            // A migration's own `RAISE EXCEPTION`: it tells the owner what to do, and names
-            // only ids.
-            let raised = e
-                .as_database_error()
-                .filter(|e| e.code().as_deref() == Some("P0001"));
-            let why = raised.map_or_else(|| cause::of_database(e), |e| e.message().into());
-            format!("migration {version}: {why}")
-        }
-        // About the migrations themselves, by number.
-        MigrateError::VersionMissing(_)
-        | MigrateError::VersionMismatch(_)
-        | MigrateError::VersionNotPresent(_)
-        | MigrateError::VersionTooOld(..)
-        | MigrateError::VersionTooNew(..)
-        | MigrateError::Dirty(_) => e.to_string(),
-        _ => "the migrations can't be run".into(),
-    };
-    format!("can't update the database: {why}")
+pub(crate) fn update_failed(e: MigrateError) -> String {
+    const WHAT: &str = "can't update the database";
+    // A migration's own `RAISE EXCEPTION`: it tells the owner what to do, and names only ids.
+    // `cause::of` leaves such a text out.
+    if let MigrateError::ExecuteMigration(sqlx::Error::Database(raised), version) = &e
+        && raised.code().as_deref() == Some("P0001")
+    {
+        return format!("{WHAT}: migration {version}: {}", raised.message());
+    }
+    cause::of(&anyhow::Error::new(e).context(WHAT))
 }
 
 /// Connects to the database, brings it up to date and builds the router.
