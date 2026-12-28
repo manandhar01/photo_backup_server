@@ -12,7 +12,7 @@ JSON over HTTP. For how to run the server, see [running.md](running.md).
 
 ## Basics
 
-**Sign-in.** Every route here needs an access token (`Authorization: Bearer …`), except `/health`,
+**Sign-in.** Every route here needs an access token (`Authorization: Bearer …`), except `/api/health`,
 `/auth/register` and `/auth/login`. `/auth/refresh-tokens` and `/auth/logout` take the refresh token
 instead. Callers only see their own media, albums and account; anything else is `404`.
 
@@ -33,7 +33,7 @@ is for people and may change; programs should use the status or `code`. Only `41
 
 | Method | Route | Description |
 | --- | --- | --- |
-| `GET` | `/health` | No sign-in needed. `200` with `{"status": "ok", "database": true}`, or `503` when the database doesn't answer within 2 seconds |
+| `GET` | `/api/health` | No sign-in needed. `200` with `{"status": "ok", "database": true}`, or `503` when the database doesn't answer within 2 seconds |
 
 ## Accounts and sign-in
 

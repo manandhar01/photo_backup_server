@@ -7179,14 +7179,29 @@ async fn emptying_the_trash_goes_on_when_the_client_leaves(pool: PgPool) {
 #[sqlx::test(migrations = "./migrations")]
 async fn health_tells_whether_the_database_answers(pool: PgPool) {
     let app = test_app(pool.clone());
-    let res = app.request(Method::GET, "/health", None, None, &[]).await;
+    let res = app
+        .request(Method::GET, "/api/health", None, None, &[])
+        .await;
     assert_eq!(res.status, StatusCode::OK);
     assert_eq!(res.json(), json!({"status": "ok", "database": true}));
 
     pool.close().await;
-    let res = app.request(Method::GET, "/health", None, None, &[]).await;
+    let res = app
+        .request(Method::GET, "/api/health", None, None, &[])
+        .await;
     assert_eq!(res.status, StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(res.json(), json!({"status": "down", "database": false}));
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn health_is_only_under_api(pool: PgPool) {
+    let app = test_app(pool);
+    let res = app.request(Method::GET, "/health", None, None, &[]).await;
+    assert_eq!(res.status, StatusCode::NOT_FOUND);
+    assert_eq!(
+        res.json(),
+        json!({"message": "Not found", "status": 404, "code": "NOT_FOUND"})
+    );
 }
 
 /// A server that is told to stop, as `main` does it, with this much time.
