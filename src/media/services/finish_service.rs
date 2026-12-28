@@ -11,18 +11,21 @@
 //! Finishing runs in a task of its own, so it goes on when the client disconnects. The chunks
 //! are deleted last: after a failure, or when the server is stopped, everything is still there
 //! for another try. Each folder's note fixes the photo's file name, so trying again never makes
-//! a second copy.
+//! a second copy. An earlier try can still be saving its rows; see `content_lock`.
 
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::HashMap,
+    collections::{BTreeSet, HashMap},
     fs::File,
     io,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, MutexGuard},
     time::{Duration, Instant, SystemTime},
 };
-use tokio::{fs, sync::watch};
+use tokio::{
+    fs,
+    sync::{OwnedSemaphorePermit, Semaphore, watch},
+};
 
 use crate::app::AppState;
 use crate::auth::services::AuthService;
@@ -33,10 +36,10 @@ use crate::media::{
     services::{
         CaptureDateService, DeviceDetailsService, FileDates, FileService, LivePhotoService,
         MediaMetadataService, MediaService, PhotoService, SimilarService, THUMBNAIL_SIZE,
-        ThumbnailService, TrashService, VideoService,
+        ThumbnailService, TrashService, VideoService, content_lock,
     },
 };
-use crate::storage::services::{DiskService, IntegrityService};
+use crate::storage::services::{DiskService, IntegrityService, Mark};
 use crate::user::{models::UserModel, services::UserService};
 use crate::utility::{durable, hex::to_hex};
 
@@ -94,6 +97,19 @@ type Content = (i32, String);
 #[derive(Debug, Clone, Default)]
 pub struct UploadFinisher(Arc<Shared>);
 
+/// Transactions that hold a content's lock in Postgres at once. They can be long, because a
+/// stored file is checked in them, so most of the pool's connections stay free for the rest.
+const SAVING_AT_ONCE: usize = 4;
+
+#[derive(Debug)]
+struct Saving(Arc<Semaphore>);
+
+impl Default for Saving {
+    fn default() -> Self {
+        Saving(Arc::new(Semaphore::new(SAVING_AT_ONCE)))
+    }
+}
+
 #[derive(Debug, Default)]
 struct Shared {
     running: Mutex<HashMap<PathBuf, watch::Receiver<Option<FinishResult>>>>,
@@ -101,6 +117,7 @@ struct Shared {
     /// One at a time per user and content, so the same photo sent twice at once is stored
     /// once.
     contents: Mutex<HashMap<Content, Arc<tokio::sync::Mutex<()>>>>,
+    saving: Saving,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -181,6 +198,19 @@ impl UploadFinisher {
             .entry((user_id, hash.to_string()))
             .or_default()
             .clone()
+    }
+
+    /// The transaction to store or remove files with these contents in, once how every earlier
+    /// one ended is certain; see `content_lock`. Hold the locks of `content` first, and the
+    /// permit as long as the transaction.
+    pub(super) async fn begin(
+        &self,
+        db: &sqlx::PgPool,
+        contents: &BTreeSet<Content>,
+    ) -> Result<(OwnedSemaphorePermit, sqlx::PgTransaction<'static>), AppError> {
+        let permit = self.0.saving.0.clone().acquire_owned().await;
+        let permit = permit.map_err(|_| AppError::internal())?;
+        Ok((permit, content_lock::begin(db, contents).await?))
     }
 }
 
@@ -376,7 +406,7 @@ impl FinishService {
     /// Stores the upload in `dir`, then deletes its chunks. Safe to run again after stopping
     /// at any point.
     async fn store(state: &AppState, user: &UserModel, dir: &Path) -> FinishResult {
-        state.check_uploads().await?;
+        let disk = state.check_uploads().await?;
         let note = match fs::read(dir.join(NOTE)).await {
             Ok(note) => note,
             // Another request has just finished it; not an error worth logging.
@@ -405,7 +435,7 @@ impl FinishService {
                         MediaMetadataService::get_metadata_for_media(&state.db, media.id).await?;
                     (Self::created(&media), Some((media, metadata)))
                 }
-                None => Self::store_file(state, user, dir, &name, &note).await?,
+                None => Self::store_file(state, user, dir, &name, &note, &disk).await?,
             };
 
         if note.has_upload_id {
@@ -473,6 +503,7 @@ impl FinishService {
         dir: &Path,
         name: &str,
         note: &UploadNote,
+        disk: &Mark,
     ) -> Result<(FinishedUpload, Option<(MediaModel, MediaMetadataModel)>), AppError> {
         // The whole file is a second copy, next to the chunks.
         let size = Self::complete_size(dir, note.total_chunks)
@@ -503,13 +534,31 @@ impl FinishService {
         let user_dir = UserService::user_dir(&state.upload_dir, user);
         let final_path = user_dir.join(name);
 
+        // From here on, only `tx` is used, and how every earlier try ended is certain.
+        let content = [(user.id, hash.clone())].into();
+        let (_permit, mut tx) = state.uploads.begin(&state.db, &content).await?;
+        if let Some(media) = MediaService::find_by_filename(&mut *tx, user.id, name).await? {
+            // An earlier try was saved after all, since `store` looked.
+            let metadata = MediaMetadataService::get_metadata_for_media(&mut *tx, media.id).await?;
+            return Ok((Self::created(&media), Some((media, metadata))));
+        }
         if let Some((existing, in_trash)) =
-            MediaService::find_by_hash(&state.db, user.id, &hash).await?
+            MediaService::find_by_hash(&mut *tx, user.id, &hash).await?
         {
+            let existing = (existing, in_trash);
             let result =
-                Self::keep_existing(state, user, existing, in_trash, &whole, &metadata).await?;
-            // From an earlier try whose rows were never written.
-            let _ = fs::remove_file(&final_path).await;
+                Self::keep_existing(state, &mut tx, user, existing, &whole, &metadata, disk)
+                    .await?;
+            // From an earlier try whose rows were never written. When in doubt it stays.
+            let path = final_path.to_string_lossy();
+            if !MediaService::is_file_in_use(&mut *tx, user.id, name, &path).await? {
+                let _ = fs::remove_file(&final_path).await;
+            }
+            tx.commit().await?;
+            if result.restored || result.repaired {
+                // A video may need a new playback copy.
+                state.playback.wake();
+            }
             return Ok((result, None));
         }
 
@@ -531,7 +580,6 @@ impl FinishService {
             .mime_type
             .as_deref()
             .map_or(MediaTypeEnum::Unknown, MediaTypeEnum::from_mime);
-        let mut tx = state.db.begin().await?;
         let media = MediaService::create_media(
             &mut *tx,
             user,
@@ -553,11 +601,12 @@ impl FinishService {
     /// The user already has this file: makes sure the stored one is intact and in the library.
     async fn keep_existing(
         state: &AppState,
+        tx: &mut sqlx::PgConnection,
         user: &UserModel,
-        media_id: i32,
-        in_trash: bool,
+        (media_id, in_trash): (i32, bool),
         new_file: &Path,
         metadata: &MediaMetadataModel,
+        disk: &Mark,
     ) -> FinishResult {
         tracing::info!(
             "Duplicate upload by user {} matches media {media_id}{}",
@@ -568,17 +617,14 @@ impl FinishService {
                 ""
             }
         );
-        let repaired = Self::repair_if_damaged(state, user, media_id, new_file, metadata).await?;
+        let repaired =
+            Self::repair_if_damaged(state, tx, user, media_id, new_file, metadata, disk).await?;
 
         // Uploading a trashed file again means the user wants it back.
-        let restored = in_trash && TrashService::restore(&state.db, media_id, user.id).await?;
-        if restored {
-            // A restored video may still need a playback copy.
-            state.playback.wake();
-        }
+        let restored = in_trash && TrashService::restore_in(tx, media_id, user.id).await?;
 
         // Trashed or deleted meanwhile: the next try sees that and stores it.
-        let media = MediaService::check_media_access(&state.db, media_id, user.id).await;
+        let media = MediaService::check_media_access(&mut *tx, media_id, user.id).await;
         if !media.is_ok_and(|m| m.trashed_at.is_none()) {
             tracing::warn!("Media {media_id} was removed while a copy of it was uploaded");
             return Err(AppError::internal());
@@ -597,12 +643,14 @@ impl FinishService {
     /// (`new_file`) into its place. Returns whether it did.
     async fn repair_if_damaged(
         state: &AppState,
+        tx: &mut sqlx::PgConnection,
         user: &UserModel,
         media_id: i32,
         new_file: &Path,
         metadata: &MediaMetadataModel,
+        disk: &Mark,
     ) -> Result<bool, AppError> {
-        let existing = MediaService::check_media_access(&state.db, media_id, user.id).await?;
+        let existing = MediaService::check_media_access(&mut *tx, media_id, user.id).await?;
         let stored = PathBuf::from(&existing.filepath);
 
         let problem =
@@ -610,7 +658,7 @@ impl FinishService {
                 .await;
         if let Some(problem) = &problem {
             // It may only look missing.
-            state.check_uploads().await?;
+            disk.check().await?;
             tracing::warn!(
                 "Repairing media {media_id} from a re-upload: {}",
                 problem.detail
@@ -632,13 +680,12 @@ impl FinishService {
                 let _ = fs::remove_file(derived).await;
             }
             if existing.media_type == MediaTypeEnum::Video {
-                MediaMetadataService::reset_playback(&state.db, media_id).await?;
-                state.playback.wake();
+                MediaMetadataService::reset_playback(&mut *tx, media_id).await?;
             }
         }
 
         // The file is intact now, whatever the last scan or an earlier try found.
-        IntegrityService::clear_media_issues(&state.db, media_id).await?;
+        IntegrityService::clear_media_issues(&mut *tx, media_id).await?;
         Ok(problem.is_some())
     }
 

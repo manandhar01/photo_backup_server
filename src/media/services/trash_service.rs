@@ -69,8 +69,19 @@ impl TrashService {
     /// Takes media out of the trash. Returns false if it was not in the trash.
     /// A Live Photo's clip comes back with it.
     pub async fn restore(pool: &sqlx::PgPool, id: i32, user_id: i32) -> Result<bool, sqlx::Error> {
-        let actor_id = AuthService::id();
         let mut tx = pool.begin().await?;
+        let restored = Self::restore_in(&mut tx, id, user_id).await?;
+        tx.commit().await?;
+        Ok(restored)
+    }
+
+    /// `restore` as a part of the caller's transaction.
+    pub async fn restore_in(
+        tx: &mut sqlx::PgConnection,
+        id: i32,
+        user_id: i32,
+    ) -> Result<bool, sqlx::Error> {
+        let actor_id = AuthService::id();
 
         let result = sqlx::query!(
             r#"update media set trashed_at = null, updated_at = now(), updated_by = $3
@@ -93,7 +104,6 @@ impl TrashService {
         )
         .execute(&mut *tx)
         .await?;
-        tx.commit().await?;
 
         Ok(true)
     }
@@ -320,6 +330,10 @@ impl TrashService {
         for (user_id, hash) in &contents {
             not_being_stored.push(state.uploads.content(*user_id, hash).lock_owned().await);
         }
+        let disk = state.check_uploads().await?;
+        // And for one whose connection was lost: its rows can still be saved. From here on, only
+        // `tx` is used; see `content_lock`.
+        let (permit, mut tx) = state.uploads.begin(&state.db, &contents).await?;
         let in_use: HashSet<i32> = sqlx::query_scalar!(
             r#"select d.id from media d
                where d.id = any($1) and exists (
@@ -328,12 +342,11 @@ impl TrashService {
                      and m.deleted_at is null)"#,
             &ids
         )
-        .fetch_all(&state.db)
+        .fetch_all(&mut *tx)
         .await?
         .into_iter()
         .collect();
 
-        let disk = state.check_uploads().await?;
         let mut done = Vec::new();
         for media in deleted {
             disk.check().await?;
@@ -343,7 +356,6 @@ impl TrashService {
                 done.push(media.id);
             }
         }
-        drop(not_being_stored);
         // Otherwise they may only have looked gone.
         disk.check().await?;
 
@@ -351,8 +363,10 @@ impl TrashService {
             r#"delete from files_to_remove where media_id = any($1)"#,
             &done
         )
-        .execute(&state.db)
+        .execute(&mut *tx)
         .await?;
+        tx.commit().await?;
+        drop((permit, not_being_stored));
         Ok(done.len())
     }
 
