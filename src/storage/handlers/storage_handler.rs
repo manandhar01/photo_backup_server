@@ -30,7 +30,10 @@ pub async fn get_storage_status(
                 && usage.available_bytes < state.min_free_bytes,
         }),
         Err(e) => {
-            tracing::warn!("Could not read disk usage: {e}");
+            tracing::warn!(
+                "Could not read disk usage: {}",
+                mainstay::cause::of(&e.into())
+            );
             None
         }
     };

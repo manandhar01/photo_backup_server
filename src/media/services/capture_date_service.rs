@@ -242,9 +242,11 @@ impl CaptureDateService {
                     return None;
                 }
                 let dates = match media_type {
-                    MediaTypeEnum::Photo => {
-                        PhotoService::extract_photo_metadata(&path, &mut metadata)
-                    }
+                    MediaTypeEnum::Photo => PhotoService::extract_photo_metadata(
+                        &path,
+                        &format!("media_metadata {}", row.id),
+                        &mut metadata,
+                    ),
                     MediaTypeEnum::Video | MediaTypeEnum::Unknown => probe
                         .map_or_else(FileDates::default, |probe| {
                             VideoService::extract_video_metadata(probe, &mut metadata)

@@ -70,9 +70,11 @@ impl From<AppError> for ErrorResponseDto {
             AppError::ServiceUnavailable(m) => {
                 (StatusCode::SERVICE_UNAVAILABLE, "SERVICE_UNAVAILABLE", m)
             }
-            AppError::InternalServerError(m) => {
-                (StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL_ERROR", m)
-            }
+            AppError::InternalServerError(m) => (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "INTERNAL_ERROR",
+                m.into(),
+            ),
             AppError::EndOfFile => (StatusCode::NO_CONTENT, "NO_CONTENT", String::new()),
         };
         Self {

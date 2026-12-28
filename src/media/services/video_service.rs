@@ -1,4 +1,5 @@
 use ffprobe::FfProbe;
+use mainstay::cause;
 use std::{
     io,
     path::{Path, PathBuf},
@@ -38,10 +39,10 @@ impl VideoService {
             }
             Ok(output) if output.status.success() => match serde_json::from_slice(&output.stdout) {
                 Ok(probe) => return Ok(Some(probe)),
-                Err(e) => e.to_string(),
+                Err(e) => cause::of(&e.into()),
             },
             Ok(output) => output.status.to_string(),
-            Err(e) => e.to_string(),
+            Err(e) => cause::of(&e.into()),
         };
         tracing::warn!("Could not analyze file with ffprobe: {reason}");
         Ok(None)
@@ -104,6 +105,7 @@ impl VideoService {
     /// WebP thumbnail for a video: an animated preview when ffmpeg can encode WebP,
     /// otherwise a still frame encoded by the `image` crate. Returns the thumbnail path.
     pub async fn generate_video_thumbnail(
+        media_id: i32,
         filepath: &str,
         thumbnail_path: PathBuf,
         max_width: u32,
@@ -116,22 +118,28 @@ impl VideoService {
             Ok(()) => return Ok(thumbnail_path),
             Err(reason) => {
                 // Common cause: an ffmpeg build without libwebp. Fall back to a still frame.
-                tracing::info!("Animated WebP preview unavailable ({reason}); using a still frame");
+                tracing::info!(
+                    "Animated WebP preview of media {media_id} unavailable ({reason}); using a \
+                     still frame"
+                );
             }
         }
 
-        let frame = Self::extract_frame_png(filepath, max_width).await?;
+        let frame = Self::extract_frame_png(media_id, filepath, max_width).await?;
 
         tokio::task::spawn_blocking(move || {
-            let img = image::load_from_memory(&frame).map_err(ThumbnailService::failed)?;
-            ThumbnailService::write(&thumbnail_path, &img).map_err(ThumbnailService::failed)
+            let failed = |why: String| ThumbnailService::failed(media_id, &why);
+            let img = image::load_from_memory(&frame)
+                .map_err(|e| failed(ThumbnailService::image_problem(e)))?;
+            ThumbnailService::write(&thumbnail_path, &img).map_err(|e| failed(cause::of(&e.into())))
         })
         .await
         .map_err(|_| AppError::internal())?
     }
 
     /// Short animated WebP preview, encoded by ffmpeg (needs ffmpeg built with libwebp). Made
-    /// under another name first: ffmpeg can be cut off, and half a preview would stay.
+    /// under another name first: ffmpeg can be cut off, and half a preview would stay. The error
+    /// is for the log, so it leaves out what ffmpeg says: that can quote the file's name.
     async fn animated_preview(
         filepath: &str,
         thumbnail_path: &Path,
@@ -156,7 +164,7 @@ impl VideoService {
                 .arg(&partial.0),
         )
         .await
-        .map_err(|e| format!("could not run ffmpeg: {e}"))?;
+        .map_err(|e| format!("could not run ffmpeg: {}", cause::of(&e.into())))?;
 
         let produced = tokio::fs::metadata(&partial.0)
             .await
@@ -166,15 +174,19 @@ impl VideoService {
         if output.status.success() && produced {
             tokio::fs::rename(&partial.0, thumbnail_path)
                 .await
-                .map_err(|e| e.to_string())
+                .map_err(|e| cause::of(&e.into()))
         } else {
-            Err(last_line(&output.stderr))
+            Err(format!("ffmpeg: {}", output.status))
         }
     }
 
     /// One frame as PNG on stdout; tries 1s in, then the first frame for very short clips.
-    async fn extract_frame_png(filepath: &str, max_width: u32) -> Result<Vec<u8>, AppError> {
-        let mut last_error = String::new();
+    async fn extract_frame_png(
+        media_id: i32,
+        filepath: &str,
+        max_width: u32,
+    ) -> Result<Vec<u8>, AppError> {
+        let mut ended = String::new();
 
         for seek in ["00:00:01", "00:00:00"] {
             let output = program::output(
@@ -195,20 +207,20 @@ impl VideoService {
             )
             .await
             .map_err(|e| {
-                tracing::warn!("Failed to run ffmpeg: {e}");
-                AppError::InternalServerError("Failed to generate thumbnail".into())
+                tracing::warn!("Failed to run ffmpeg: {}", cause::of(&e.into()));
+                AppError::InternalServerError("Failed to generate thumbnail")
             })?;
 
             if output.status.success() && !output.stdout.is_empty() {
                 return Ok(output.stdout);
             }
 
-            last_error = last_line(&output.stderr);
+            ended = output.status.to_string();
         }
 
-        tracing::warn!("ffmpeg could not extract a frame from {filepath}: {last_error}");
+        tracing::warn!("ffmpeg could not extract a frame from media {media_id}: {ended}");
         Err(AppError::InternalServerError(
-            "Failed to generate thumbnail".into(),
+            "Failed to generate thumbnail",
         ))
     }
 
@@ -217,7 +229,7 @@ impl VideoService {
     /// needs ffmpeg 8.1 or newer, which assembles the tiles with an internal
     /// filter graph, so no -vf scaling can be added here. Older versions return
     /// a single tile, which callers detect by aspect ratio.
-    pub async fn decode_still_ppm(filepath: &str) -> Result<Vec<u8>, AppError> {
+    pub async fn decode_still_ppm(media_id: i32, filepath: &str) -> Result<Vec<u8>, AppError> {
         let output = program::output(
             Command::new("ffmpeg")
                 .args(["-hide_banner", "-loglevel", "error", "-i"])
@@ -236,8 +248,8 @@ impl VideoService {
         )
         .await
         .map_err(|e| {
-            tracing::warn!("Failed to run ffmpeg: {e}");
-            AppError::InternalServerError("Failed to decode image".into())
+            tracing::warn!("Failed to run ffmpeg: {}", cause::of(&e.into()));
+            AppError::InternalServerError("Failed to decode image")
         })?;
 
         if output.status.success() && !output.stdout.is_empty() {
@@ -245,12 +257,10 @@ impl VideoService {
         }
 
         tracing::warn!(
-            "ffmpeg could not decode {filepath}: {}",
-            last_line(&output.stderr)
+            "ffmpeg could not decode media {media_id}: {}",
+            output.status
         );
-        Err(AppError::InternalServerError(
-            "Failed to decode image".into(),
-        ))
+        Err(AppError::InternalServerError("Failed to decode image"))
     }
 
     fn parse_ffmpeg_rational(rate: &str) -> Option<f32> {
@@ -281,16 +291,6 @@ fn parse_local_date(text: &str) -> Option<chrono::DateTime<chrono::FixedOffset>>
     chrono::DateTime::parse_from_str(text.trim(), "%Y-%m-%dT%H:%M:%S%z")
         .or_else(|_| chrono::DateTime::parse_from_rfc3339(text.trim()))
         .ok()
-}
-
-fn last_line(stderr: &[u8]) -> String {
-    String::from_utf8_lossy(stderr)
-        .lines()
-        .rev()
-        .find(|l| !l.trim().is_empty())
-        .unwrap_or("no output")
-        .trim()
-        .to_string()
 }
 
 #[cfg(test)]

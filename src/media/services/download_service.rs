@@ -115,7 +115,7 @@ impl DownloadService {
             .header("Content-Type", content_type)
             .header("Content-Length", length.to_string())
             .body(Body::from_stream(ReaderStream::new(file)))
-            .map_err(|_| AppError::InternalServerError("Failed to build response".into()))
+            .map_err(|_| AppError::InternalServerError("Failed to build response"))
     }
 }
 

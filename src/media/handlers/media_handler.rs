@@ -157,6 +157,7 @@ pub async fn get_preview(
     if !fs::try_exists(&preview_path).await? {
         state.check_uploads().await?;
         PhotoService::generate_photo_preview(
+            media.id,
             &media.filepath,
             preview_path.clone(),
             expected_dims(&metadata),
@@ -340,7 +341,10 @@ pub async fn rotate_media(
     match ThumbnailService::generate(&media, &metadata, thumbnail_path.clone()).await {
         // A quarter turn swaps the tile's shape.
         Ok(_) => ThumbnailService::remember_size(&state.db, id, &thumbnail_path).await,
-        Err(e) => tracing::warn!("Couldn't remake the thumbnail of {id} after rotating: {e:?}"),
+        Err(e) => tracing::warn!(
+            "Couldn't remake the thumbnail of media {id} after rotating: {}",
+            e.for_log()
+        ),
     }
 
     Ok(Json(RotateResponseDto { rotation }))

@@ -8,7 +8,7 @@
 //! downloads and zips always use them.
 
 use ffprobe::FfProbe;
-use mainstay::serve::Stop;
+use mainstay::{cause, serve::Stop};
 use std::{
     path::{Path, PathBuf},
     sync::Arc,
@@ -338,33 +338,32 @@ fn describe(info: FfProbe, mime_type: String) -> Option<VideoProbe> {
     probe.video_codec.is_some().then_some(probe)
 }
 
-/// Writes through a `.part` file, so a half-made copy is never served.
+/// Writes through a `.part` file, so a half-made copy is never served. The error is for the log,
+/// so it leaves out what ffmpeg says: that can quote the file's name.
 async fn convert(plan: ConversionPlan, input: &Path, output: &Path) -> Result<(), String> {
     if let Some(parent) = output.parent() {
         tokio::fs::create_dir_all(parent)
             .await
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| cause::of(&e.into()))?;
     }
     let partial = output.with_extension("mp4.part");
 
     let args = PlaybackService::ffmpeg_args(plan, input, &partial);
     let result = program::output(Command::new("ffmpeg").args(args))
         .await
-        .map_err(|e| format!("could not run ffmpeg: {e}"))?;
+        .map_err(|e| format!("could not run ffmpeg: {}", cause::of(&e.into())))?;
 
     let made = tokio::fs::metadata(&partial)
         .await
         .is_ok_and(|m| m.len() > 0);
     if !result.status.success() || !made {
         let _ = tokio::fs::remove_file(&partial).await;
-        let stderr = String::from_utf8_lossy(&result.stderr);
-        let reason = stderr.lines().rev().find(|l| !l.trim().is_empty());
-        return Err(reason.unwrap_or("ffmpeg failed").trim().to_string());
+        return Err(format!("ffmpeg: {}", result.status));
     }
 
     tokio::fs::rename(&partial, output)
         .await
-        .map_err(|e| e.to_string())
+        .map_err(|e| cause::of(&e.into()))
 }
 
 /// Whether ffmpeg is installed with the H.264 encoder conversions use.

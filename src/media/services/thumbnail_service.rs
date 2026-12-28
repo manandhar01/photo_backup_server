@@ -1,4 +1,5 @@
-use image::{DynamicImage, imageops::FilterType};
+use image::{DynamicImage, ImageError, imageops::FilterType};
+use mainstay::cause;
 use std::{
     fs,
     io::{self, Read},
@@ -83,6 +84,7 @@ impl ThumbnailService {
                     .as_ref()
                     .and_then(|m| PhotoService::expected_dims(m.width, m.height));
                 PhotoService::generate_photo_thumbnail(
+                    media.id,
                     &media.filepath,
                     thumbnail_path,
                     expected,
@@ -92,6 +94,7 @@ impl ThumbnailService {
             }
             MediaTypeEnum::Video => {
                 VideoService::generate_video_thumbnail(
+                    media.id,
                     &media.filepath,
                     thumbnail_path,
                     THUMBNAIL_SIZE,
@@ -127,7 +130,10 @@ impl ThumbnailService {
         .execute(pool)
         .await
         {
-            tracing::warn!("Couldn't store the thumbnail size of {media_id}: {e}");
+            tracing::warn!(
+                "Couldn't store the thumbnail size of media {media_id}: {}",
+                cause::of_database(&e)
+            );
         }
     }
 
@@ -236,17 +242,34 @@ impl ThumbnailService {
                     converted += 1;
                 }
                 // e.g. the original is missing: keep the old thumbnail.
-                Err(e) => tracing::debug!("Could not convert thumbnail of {}: {e:?}", item.id),
+                Err(e) => tracing::debug!(
+                    "Could not convert thumbnail of media {}: {}",
+                    item.id,
+                    e.for_log()
+                ),
             }
         }
 
         Ok(converted)
     }
 
-    /// Maps an image error to the API error used for thumbnail failures.
-    pub fn failed(e: impl std::fmt::Display) -> AppError {
-        tracing::warn!("Failed to generate thumbnail: {e}");
-        AppError::InternalServerError("Failed to generate thumbnail".into())
+    /// Logs why a thumbnail couldn't be made, and gives the API error for it. `why` must be fit
+    /// for the log.
+    pub fn failed(media_id: i32, why: &str) -> AppError {
+        tracing::warn!("Failed to generate the thumbnail of media {media_id}: {why}");
+        AppError::InternalServerError("Failed to generate thumbnail")
+    }
+
+    /// An image error for the log. Its own text can quote what is in the file.
+    pub fn image_problem(e: ImageError) -> String {
+        match e {
+            ImageError::IoError(e) => cause::of(&e.into()),
+            ImageError::Decoding(_) => "damaged, or not an image".into(),
+            ImageError::Encoding(_) => "it can't be encoded".into(),
+            ImageError::Parameter(_) => "wrong parameters".into(),
+            ImageError::Limits(_) => "too large".into(),
+            ImageError::Unsupported(_) => "a format that isn't supported".into(),
+        }
     }
 }
 

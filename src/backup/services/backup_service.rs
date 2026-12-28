@@ -1,5 +1,9 @@
+use anyhow::anyhow;
 use chrono::Utc;
-use mainstay::secret::Secret;
+use mainstay::{
+    cause::{self, Safe},
+    secret::Secret,
+};
 use std::{
     path::{Path, PathBuf},
     time::Duration,
@@ -37,6 +41,20 @@ pub struct BackupConfig {
     pub pg_dump: String,
     /// The server's own database address; see `PgAddress` for what `pg_dump` gets.
     pub database_url: Secret,
+}
+
+/// An error of [`BackupService::back_up`]: users are shown `what` and the system's reason.
+fn failed(what: &'static str, e: std::io::Error) -> anyhow::Error {
+    let shown = format!("{what}: {e}");
+    anyhow::Error::new(e).context(what).context(shown)
+}
+
+fn sync_failed(e: SyncError) -> anyhow::Error {
+    match e {
+        SyncError::Io(e) => failed("Couldn't copy files", e),
+        // The server's own words, with nothing but numbers in them.
+        SyncError::Refused(_) | SyncError::Stopped => Safe(e.to_string()).into(),
+    }
 }
 
 /// Copies the database and the upload folder into `BackupConfig::dir`:
@@ -96,7 +114,10 @@ impl BackupService {
         let Some(result) = result else {
             tracing::warn!("Backup {run_id} interrupted: the server is stopping");
             if let Err(e) = Self::mark_interrupted(pool).await {
-                tracing::error!("Could not record that backup {run_id} was interrupted: {e}");
+                tracing::error!(
+                    "Could not record that backup {run_id} was interrupted: {}",
+                    cause::of_database(&e)
+                );
             }
             return false;
         };
@@ -121,34 +142,42 @@ impl BackupService {
                 .execute(pool)
                 .await;
                 if let Err(e) = recorded {
-                    tracing::error!("Could not record that backup {run_id} completed: {e}");
+                    tracing::error!(
+                        "Could not record that backup {run_id} completed: {}",
+                        cause::of_database(&e)
+                    );
                     return false;
                 }
                 true
             }
-            Err(reason) => {
-                tracing::error!("Backup {run_id} failed: {reason}");
+            Err(e) => {
+                tracing::error!("Backup {run_id} failed: {}", cause::of(&e));
                 let recorded = sqlx::query!(
                     r#"update backup_runs set status = 'failed', finished_at = now(), error = $2
                        where id = $1"#,
                     run_id,
-                    reason
+                    e.to_string()
                 )
                 .execute(pool)
                 .await;
                 if let Err(e) = recorded {
-                    tracing::error!("Could not record that backup {run_id} failed: {e}");
+                    tracing::error!(
+                        "Could not record that backup {run_id} failed: {}",
+                        cause::of_database(&e)
+                    );
                 }
                 false
             }
         }
     }
 
-    /// The backup itself. Errors are messages fit to show users (no paths).
-    async fn back_up(state: &AppState, config: &BackupConfig) -> Result<SyncStats, String> {
+    /// The backup itself. The text of an error is fit to show users (no paths). The log gets less
+    /// of it, by `cause::of`.
+    async fn back_up(state: &AppState, config: &BackupConfig) -> anyhow::Result<SyncStats> {
         let reason = |e| match e {
-            AppError::ServiceUnavailable(reason) => reason,
-            _ => "The backup stopped unexpectedly".to_string(),
+            // The server's own words about a disk or the database.
+            AppError::ServiceUnavailable(reason) => Safe(reason).into(),
+            _ => anyhow!("The backup stopped unexpectedly"),
         };
         let uploads = state.check_uploads().await.map_err(reason)?;
         let backups = FolderService::check(&state.db, Folder::Backups, &config.dir)
@@ -158,7 +187,7 @@ impl BackupService {
         let db_dir = config.dir.join("db");
         fs::create_dir_all(&db_dir)
             .await
-            .map_err(|e| format!("Couldn't create the backup folder: {e}"))?;
+            .map_err(|e| failed("Couldn't create the backup folder", e))?;
 
         Self::remove_partial_dumps(&db_dir).await;
         // The database first: files uploaded during the copy are then extra
@@ -186,30 +215,33 @@ impl BackupService {
                     .map_err(SyncError::Refused)
             };
             let stats = file_sync::sync(&upload_dir, &files, &removed, today, &go_on)
-                .map_err(|e| e.to_string())?;
+                .map_err(sync_failed)?;
             // Also after the last one: a file on a missing disk only looks deleted.
-            go_on().map_err(|e| e.to_string())?;
+            go_on().map_err(sync_failed)?;
             // Copied back with the files in a restore, it lets the server take them for its own.
             std::fs::create_dir_all(&files)
                 .and_then(|()| uploads.copy_to(&files))
-                .map_err(|e| format!("Couldn't copy files: {e}"))?;
+                .map_err(|e| failed("Couldn't copy files", e))?;
             if let Err(e) = file_sync::purge_removed(&removed, keep_days, today) {
-                tracing::warn!("Could not purge old removed files from the backup: {e}");
+                tracing::warn!(
+                    "Could not purge old removed files from the backup: {}",
+                    cause::of(&e.into())
+                );
             }
-            Ok::<_, String>(stats)
+            anyhow::Ok(stats)
         })
         .await
-        .map_err(|_| "The backup stopped unexpectedly".to_string())??;
+        .map_err(|_| anyhow!("The backup stopped unexpectedly"))??;
 
         if let Err(e) = fs::write(config.dir.join("RESTORE.txt"), RESTORE_NOTES).await {
-            tracing::warn!("Could not write RESTORE.txt: {e}");
+            tracing::warn!("Could not write RESTORE.txt: {}", cause::of(&e.into()));
         }
 
         Ok(stats)
     }
 
     /// Runs pg_dump into a `.part` file and renames it once complete.
-    async fn dump_database(config: &BackupConfig, db_dir: &Path) -> Result<PathBuf, String> {
+    async fn dump_database(config: &BackupConfig, db_dir: &Path) -> anyhow::Result<PathBuf> {
         let name = format!(
             "{DUMP_PREFIX}{}{DUMP_SUFFIX}",
             Utc::now().format("%Y%m%dT%H%M%S%.3fZ")
@@ -217,8 +249,9 @@ impl BackupService {
         let path = db_dir.join(&name);
         let part = db_dir.join(format!("{name}.part"));
 
-        let address = PgAddress::parse(config.database_url.expose())
-            .ok_or("Copying the database failed: DATABASE_URL isn't a database address")?;
+        let address = PgAddress::parse(config.database_url.expose()).ok_or_else(|| {
+            anyhow!("Copying the database failed: DATABASE_URL isn't a database address")
+        })?;
         let mut command = Command::new(&config.pg_dump);
         address.apply(&mut command);
         command
@@ -227,10 +260,13 @@ impl BackupService {
             .arg("--file")
             .arg(&part);
         let output = program::output(&mut command).await.map_err(|e| {
-            format!(
+            let shown = format!(
                 "Couldn't run {} to copy the database ({e}). Is PostgreSQL's pg_dump installed?",
                 config.pg_dump
-            )
+            );
+            anyhow::Error::new(e)
+                .context("Couldn't run pg_dump")
+                .context(shown)
         })?;
 
         if !output.status.success() {
@@ -240,13 +276,20 @@ impl BackupService {
             let stderr = address.redact(&String::from_utf8_lossy(&output.stderr));
             // The first line names the problem (e.g. a version mismatch).
             let first = stderr.lines().next().unwrap_or("unknown error").trim();
-            tracing::error!("pg_dump failed: {stderr}");
-            return Err(format!("Copying the database failed: {first}"));
+            let shown = format!("Copying the database failed: {first}");
+            // It can quote what is in the database, so the log only says where to read it.
+            let ended = format!(
+                "pg_dump: {}. What it said is on the Storage page",
+                output.status
+            );
+            return Err(anyhow::Error::new(Safe(ended))
+                .context("Copying the database failed")
+                .context(shown));
         }
 
         fs::rename(&part, &path)
             .await
-            .map_err(|e| format!("Couldn't save the database copy: {e}"))?;
+            .map_err(|e| failed("Couldn't save the database copy", e))?;
 
         Ok(path)
     }
@@ -263,7 +306,10 @@ impl BackupService {
                 && dump.ends_with(DUMP_SUFFIX)
                 && let Err(e) = fs::remove_file(entry.path()).await
             {
-                tracing::warn!("Could not remove unfinished database copy {name}: {e}");
+                tracing::warn!(
+                    "Could not remove unfinished database copy {name}: {}",
+                    cause::of(&e.into())
+                );
             }
         }
     }
@@ -287,7 +333,10 @@ impl BackupService {
         let excess = dumps.len().saturating_sub(keep.max(1));
         for name in &dumps[..excess] {
             if let Err(e) = fs::remove_file(db_dir.join(name)).await {
-                tracing::warn!("Could not remove old database copy {name}: {e}");
+                tracing::warn!(
+                    "Could not remove old database copy {name}: {}",
+                    cause::of(&e.into())
+                );
             }
         }
     }

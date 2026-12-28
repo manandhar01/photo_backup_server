@@ -1,5 +1,7 @@
 use axum::response::{IntoResponse, Response};
 
+use mainstay::cause;
+
 use crate::errors::error_response_dto::ErrorResponseDto;
 
 #[derive(Debug, Clone)]
@@ -26,18 +28,29 @@ pub enum AppError {
     TooManyRequests(std::time::Duration),
     /// The database can't be reached: nothing is wrong with the request, try again later.
     ServiceUnavailable(String),
-    InternalServerError(String),
+    /// With a fixed text: it goes to the log.
+    InternalServerError(&'static str),
     EndOfFile,
 }
 
 impl AppError {
     pub fn internal() -> Self {
-        AppError::InternalServerError("Something went wrong".into())
+        AppError::InternalServerError("Something went wrong")
+    }
+
+    /// For the log: which kind it is. The other texts are left out, since they are for the client
+    /// and can hold what it sent.
+    pub fn for_log(&self) -> String {
+        let code = ErrorResponseDto::from(self.clone()).code;
+        match self {
+            AppError::InternalServerError(what) => format!("{code}: {what}"),
+            _ => code.into(),
+        }
     }
 
     /// For a failed query where any other answer would be read as "signed out".
     pub fn unavailable(error: sqlx::Error) -> Self {
-        tracing::error!("Database error: {error}");
+        tracing::error!("A query failed: {}", cause::of_database(&error));
         AppError::ServiceUnavailable("The server can't reach its database. Try again later".into())
     }
 }
@@ -74,7 +87,7 @@ impl From<sqlx::Error> for AppError {
                 AppError::Conflict("Resource already exists".into())
             }
             _ => {
-                tracing::error!("Database error: {error}");
+                tracing::error!("A query failed: {}", cause::of_database(&error));
                 AppError::internal()
             }
         }
@@ -83,7 +96,7 @@ impl From<sqlx::Error> for AppError {
 
 impl From<std::io::Error> for AppError {
     fn from(error: std::io::Error) -> Self {
-        tracing::error!("IO error: {error}");
+        tracing::error!("Reading or writing failed: {}", cause::of(&error.into()));
         AppError::internal()
     }
 }

@@ -7758,3 +7758,235 @@ async fn a_new_disk_can_be_accepted_on_purpose(pool: PgPool) {
         .await;
     assert_eq!(res.status, StatusCode::SERVICE_UNAVAILABLE);
 }
+
+/// Everything the tests have logged so far. They run side by side, so look for texts that only
+/// one of them has.
+fn logged() -> String {
+    use std::sync::{LazyLock, Mutex};
+    static LOG: LazyLock<Arc<Mutex<Vec<u8>>>> = LazyLock::new(|| {
+        struct Shared(Arc<Mutex<Vec<u8>>>);
+        impl std::io::Write for Shared {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(bytes);
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let writer = log.clone();
+        tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_env_filter("info,photo_backup_server=debug")
+            .with_writer(move || Shared(writer.clone()))
+            .init();
+        log
+    });
+    String::from_utf8_lossy(&LOG.lock().unwrap()).into_owned()
+}
+
+/// The lines logged about one media item.
+fn logged_about(media_id: &Value) -> String {
+    let id = format!("media {media_id}");
+    let is_about = |line: &&str| {
+        line.split(&id)
+            .skip(1)
+            .any(|rest| !rest.starts_with(|c: char| c.is_ascii_digit()))
+    };
+    logged()
+        .lines()
+        .filter(is_about)
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn unreadable_media_is_logged_by_id_and_not_by_name(pool: PgPool) {
+    logged();
+    let app = test_app(pool.clone());
+    // An id no other test logs.
+    sqlx::query("alter sequence media_id_seq restart with 7340001")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let (alice, _) = app.user("alice").await;
+    let broken_png = [&png_variant(1)[..40], b"nothing"].concat();
+    let broken_mov = b"\x00\x00\x00\x14ftypqt  \x00\x00\x00\x00qt  nothing";
+    let photo = app
+        .upload_one(&alice, "Private-wedding.png", &broken_png)
+        .await["media_id"]
+        .clone();
+    let video = app
+        .upload_one(&alice, "Private-wedding.mov", broken_mov)
+        .await["media_id"]
+        .clone();
+
+    for id in [&photo, &video] {
+        let uri = format!("/media/{id}/thumbnail");
+        let res = app
+            .request(Method::GET, &uri, Some(&alice), None, &[])
+            .await;
+        assert_eq!(res.status, StatusCode::INTERNAL_SERVER_ERROR);
+        let about = logged_about(id);
+        assert!(about.contains("ffmpeg"), "{about}");
+    }
+
+    // Gone from the disk, and wanted in a zip.
+    let path: String = sqlx::query_scalar("select filepath from media where media_type = 1")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    std::fs::remove_file(path).unwrap();
+    let body = json!({"media_ids": [photo]});
+    let res = app
+        .request(Method::POST, "/media/zip", Some(&alice), Some(body), &[])
+        .await;
+    let uri = format!("/media/zip/{}", res.json()["token"].as_str().unwrap());
+    let res = app
+        .request(Method::GET, &uri, Some(&alice), None, &[])
+        .await;
+    assert_eq!(res.status, StatusCode::OK);
+    let about = logged_about(&photo);
+    assert!(about.contains("No such file"), "{about}");
+
+    let log = logged();
+    let named: Vec<_> = log
+        .lines()
+        .filter(|l| l.contains("Private-wedding"))
+        .collect();
+    assert!(named.is_empty(), "{named:#?}");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_missing_disk_is_logged_by_its_setting_and_not_by_its_path(pool: PgPool) {
+    use crate::storage::services::{DiskService, Folder, FolderService};
+
+    logged();
+    let outside = tempfile::tempdir().unwrap();
+    let dir = outside.path().join("Private-disk");
+    std::fs::create_dir(&dir).unwrap();
+    FolderService::check(&pool, Folder::Uploads, &dir)
+        .await
+        .unwrap();
+    let away = Unplugged::new(&dir);
+    assert!(
+        FolderService::check(&pool, Folder::Uploads, &dir)
+            .await
+            .is_err()
+    );
+    away.plug_in();
+    // Not a folder, so nothing can be written there.
+    let file = outside.path().join("Private-disk-file");
+    std::fs::write(&file, "").unwrap();
+    let refused = FolderService::accept(&pool, Folder::Uploads, &file.join("there")).await;
+    let refused = format!("{:?}", refused.unwrap_err());
+    assert!(!refused.contains("Private-disk"), "{refused}");
+    assert!(refused.contains("UPLOAD_DIR"), "{refused}");
+    assert!(
+        FolderService::check(&pool, Folder::Backups, &file.join("there"))
+            .await
+            .is_err()
+    );
+    assert!(DiskService::ensure_space(&dir, 1, 1).is_ok());
+
+    let log = logged();
+    let named: Vec<_> = log.lines().filter(|l| l.contains("Private-disk")).collect();
+    assert!(named.is_empty(), "{named:#?}");
+    assert!(log.contains("The folder in UPLOAD_DIR isn't"), "{log}");
+    assert!(log.contains("Can't write to the folder in BACKUP_DIR"));
+}
+
+#[cfg(unix)]
+#[sqlx::test(migrations = "./migrations")]
+async fn what_pg_dump_says_is_shown_but_not_logged(pool: PgPool) {
+    use std::os::unix::fs::PermissionsExt;
+
+    logged();
+    let tools = tempfile::tempdir().unwrap();
+    let pg_dump = tools.path().join("pg_dump");
+    std::fs::write(
+        &pg_dump,
+        "#!/bin/sh\necho 'Private-album is broken' >&2\nexit 3\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&pg_dump, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let dir = tools.path().join("backup");
+    let make =
+        move |_: &Path| backup_config(&dir, database_url_for("unused"), pg_dump.to_str().unwrap());
+    let app = build_test_app(pool.clone(), 0, Some(&make));
+    sqlx::query("alter sequence backup_runs_id_seq restart with 7340001")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let (bob, _) = app.user("bob").await;
+
+    let status = app.backup(&bob).await;
+    assert_eq!(
+        status["backup"]["last"]["error"],
+        "Copying the database failed: Private-album is broken"
+    );
+    let log = logged();
+    assert!(!log.contains("Private-album"), "{log}");
+    let line = log
+        .lines()
+        .find(|l| l.contains("Backup 7340001 failed: "))
+        .unwrap();
+    assert!(line.contains("Copying the database failed"), "{line}");
+    assert!(line.contains("exit status: 3"), "{line}");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_failed_query_is_logged_without_its_values(pool: PgPool) {
+    use crate::errors::app_error::AppError;
+
+    logged();
+    for to_answer in [AppError::from, AppError::unavailable] {
+        let error = sqlx::query("select $1::text::int4")
+            .bind("Private-value")
+            .execute(&pool)
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("Private-value"), "{error}");
+        to_answer(error);
+    }
+    let log = logged();
+    assert!(!log.contains("Private-value"), "{log}");
+    assert!(log.matches("code=22P02").count() >= 2, "{log}");
+}
+
+#[test]
+fn a_failed_worker_is_logged_by_what_failed_and_not_by_other_texts() {
+    use crate::errors::app_error::AppError;
+
+    let told = |e| mainstay::cause::of(&crate::workers::described(e));
+    assert_eq!(told(AppError::BadRequest("Private".into())), "BAD_REQUEST");
+    assert_eq!(
+        told(AppError::internal()),
+        "INTERNAL_ERROR: Something went wrong"
+    );
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_failed_update_says_what_to_do_but_no_value(pool: PgPool) {
+    use sqlx::migrate::MigrateError;
+
+    let failed = async |sql: &'static str| {
+        let error = sqlx::raw_sql(sql).execute(&pool).await.unwrap_err();
+        crate::app::update_failed(&MigrateError::ExecuteMigration(error, 42))
+    };
+    let text = failed("select 'Private'::int4").await;
+    assert!(!text.contains("Private"), "{text}");
+    assert!(text.contains("migration 42"), "{text}");
+    assert!(text.contains("code=22P02"), "{text}");
+
+    // Written by a migration, for the owner to read.
+    let text = failed("do $$ begin raise exception 'Change these ids: 3, 4'; end $$").await;
+    assert!(text.contains("Change these ids: 3, 4"), "{text}");
+    // From a newer version of the server.
+    let text = crate::app::update_failed(&MigrateError::VersionMissing(42));
+    assert!(
+        text.contains("migration 42 was previously applied"),
+        "{text}"
+    );
+}
