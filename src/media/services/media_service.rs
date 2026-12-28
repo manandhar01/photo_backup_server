@@ -148,7 +148,7 @@ impl MediaService {
 
     /// The user's media stored under `filename`, which is unique.
     pub async fn find_by_filename(
-        pool: &sqlx::PgPool,
+        db: impl sqlx::PgExecutor<'_>,
         user_id: i32,
         filename: &str,
     ) -> Result<Option<MediaModel>, sqlx::Error> {
@@ -158,7 +158,28 @@ impl MediaService {
             user_id,
             filename
         )
-        .fetch_optional(pool)
+        .fetch_optional(db)
+        .await
+    }
+
+    /// Whether any of the user's media, live or in the trash, is stored in this file.
+    pub async fn is_file_in_use(
+        db: impl sqlx::PgExecutor<'_>,
+        user_id: i32,
+        filename: &str,
+        filepath: &str,
+    ) -> Result<bool, sqlx::Error> {
+        sqlx::query_scalar!(
+            r#"select exists(
+                   select 1 from media
+                   where deleted_at is null
+                     and (filepath = $3 or (user_id = $1 and filename = $2))
+               ) as "in_use!""#,
+            user_id,
+            filename,
+            filepath
+        )
+        .fetch_one(db)
         .await
     }
 
@@ -538,7 +559,7 @@ impl MediaService {
     /// The user's media, live or in the trash (so the trash can show thumbnails
     /// and previews). Permanently deleted media is not found.
     pub async fn check_media_access(
-        pool: &sqlx::PgPool,
+        db: impl sqlx::PgExecutor<'_>,
         id: i32,
         user_id: i32,
     ) -> Result<MediaModel, sqlx::Error> {
@@ -548,7 +569,7 @@ impl MediaService {
             id,
             user_id
         )
-        .fetch_one(pool)
+        .fetch_one(db)
         .await?;
 
         Ok(media)
@@ -607,7 +628,7 @@ impl MediaService {
     /// The user's media whose file has this SHA-256, if any, as `(id, in_trash)`.
     /// Live media is preferred over trashed media.
     pub async fn find_by_hash(
-        pool: &sqlx::PgPool,
+        db: impl sqlx::PgExecutor<'_>,
         user_id: i32,
         hash: &str,
     ) -> Result<Option<(i32, bool)>, sqlx::Error> {
@@ -620,7 +641,7 @@ impl MediaService {
             user_id,
             hash
         )
-        .fetch_optional(pool)
+        .fetch_optional(db)
         .await?;
 
         Ok(row.map(|r| (r.id, r.in_trash)))

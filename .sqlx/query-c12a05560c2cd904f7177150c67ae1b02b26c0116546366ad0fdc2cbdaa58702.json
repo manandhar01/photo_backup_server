@@ -1,0 +1,25 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "select exists(\n                   select 1 from media\n                   where deleted_at is null\n                     and (filepath = $3 or (user_id = $1 and filename = $2))\n               ) as \"in_use!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "in_use!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int4",
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "c12a05560c2cd904f7177150c67ae1b02b26c0116546366ad0fdc2cbdaa58702"
+}

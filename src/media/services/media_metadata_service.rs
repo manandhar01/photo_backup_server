@@ -1,5 +1,4 @@
 use chrono::Utc;
-use sqlx::PgPool;
 
 use crate::auth::services::AuthService;
 use crate::media::models::{MediaMetadataModel, MediaModel};
@@ -64,7 +63,7 @@ impl MediaMetadataService {
     }
 
     pub async fn get_metadata_for_media(
-        pool: &PgPool,
+        db: impl sqlx::PgExecutor<'_>,
         media_id: i32,
     ) -> Result<MediaMetadataModel, sqlx::Error> {
         let metadata = sqlx::query_as!(
@@ -72,7 +71,7 @@ impl MediaMetadataService {
             r#"select * from media_metadata where deleted_at is null and media_id = $1"#,
             media_id
         )
-        .fetch_one(pool)
+        .fetch_one(db)
         .await?;
 
         Ok(metadata)
@@ -80,13 +79,16 @@ impl MediaMetadataService {
 
     /// Marks a video as not checked for browser playback, so the background
     /// converter looks at it again (e.g. after its original was repaired).
-    pub async fn reset_playback(pool: &PgPool, media_id: i32) -> Result<(), sqlx::Error> {
+    pub async fn reset_playback(
+        db: impl sqlx::PgExecutor<'_>,
+        media_id: i32,
+    ) -> Result<(), sqlx::Error> {
         sqlx::query!(
             r#"update media_metadata set playback = null, updated_at = now()
                where media_id = $1 and deleted_at is null"#,
             media_id
         )
-        .execute(pool)
+        .execute(db)
         .await?;
 
         Ok(())
