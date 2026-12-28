@@ -107,7 +107,7 @@ To update, get the new version and run `docker compose up -d --build` again.
   the gateway is known; `docker network inspect photo-backup_server` shows it. If the proxy is a
   container on the same network, it's that container's address.
 - **Health:** the container counts as healthy as long as the server answers, also with `503` because the
-  database is down: restarting it wouldn't help. To hear about the database, watch `/health` itself.
+  database is down: restarting it wouldn't help. To hear about the database, watch `/api/health` itself.
   If the database is down when the server starts, Docker starts it again until it's there.
 - **PostgreSQL's socket:** the container gets the folder `/run/postgresql`. On Debian that folder stays
   when PostgreSQL restarts. If your system makes a new one, restart the container afterwards.
@@ -317,7 +317,7 @@ then unfinished changes 3 more. Nothing is lost:
 
 ## Monitoring
 
-`GET /health` needs no sign-in. It answers `200`, or `503` when the database doesn't answer within 2
+`GET /api/health` needs no sign-in. It answers `200`, or `503` when the database doesn't answer within 2
 seconds.
 
 Uploads that couldn't be stored are logged as errors. Their chunks are kept, and the server tries again

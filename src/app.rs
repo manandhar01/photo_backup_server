@@ -183,7 +183,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .merge(request_limits::files(files, LONGEST_PAUSE))
         .merge(
             Router::new()
-                .route("/health", get(health))
+                .route("/api/health", get(health))
                 .with_state(state),
         )
         .fallback(async || AppError::NotFound("Not found".into()))
