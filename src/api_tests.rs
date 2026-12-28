@@ -6201,6 +6201,436 @@ async fn stopping_after_the_rows_are_written_makes_no_second_copy(pool: PgPool) 
     assert_eq!(stored_media_files(app.upload_dir.path()).len(), 1);
 }
 
+// ---------------------------------------------------------------- commits that land late
+
+/// The connection of an earlier try is lost while it commits: the app gets an error, and
+/// Postgres still saves the rows some time later. Here a transaction of the test's own is that
+/// earlier try.
+struct LateCommit {
+    app: TestApp,
+    token: String,
+    user_id: i32,
+    file: std::path::PathBuf,
+    hash: String,
+}
+
+impl LateCommit {
+    /// A photo whose file is in its place and whose chunks are kept, but without its rows.
+    async fn new(pool: &PgPool) -> Self {
+        use crate::media::services::FileService;
+
+        let app = test_app(pool.clone());
+        let (token, _) = app.user("alice").await;
+        break_inserts(pool, "media").await;
+        let res = app
+            .upload_chunk_with_id(&token, "a.png", Some("late"), 0, 1, &png_bytes())
+            .await;
+        assert_eq!(res.status, StatusCode::INTERNAL_SERVER_ERROR);
+        mend_inserts(pool, "media").await;
+        let file = stored_media_files(app.upload_dir.path()).remove(0);
+        let hash = FileService::generate_file_hash(&file).unwrap();
+        let user_id = sqlx::query_scalar("select id from users where username = 'alice'")
+            .fetch_one(pool)
+            .await
+            .unwrap();
+        LateCommit {
+            app,
+            token,
+            user_id,
+            file,
+            hash,
+        }
+    }
+
+    fn name(&self) -> String {
+        let name = self.file.file_name().unwrap();
+        name.to_string_lossy().into_owned()
+    }
+
+    /// The earlier try up to its commit.
+    async fn earlier_try(&self, pool: &PgPool) -> (sqlx::PgTransaction<'static>, i32) {
+        let mut tx = pool.begin().await.unwrap();
+        // Written out, not from `content_lock`: a server and the next version must take the same.
+        sqlx::query("select pg_advisory_xact_lock($1, $2)")
+            .bind(self.user_id)
+            .bind(u32::from_str_radix(&self.hash[..8], 16).unwrap() as i32)
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        let id = sqlx::query_scalar(
+            "insert into media (user_id, filename, filepath, media_type)
+             values ($1, $2, $3, 1) returning id",
+        )
+        .bind(self.user_id)
+        .bind(self.name())
+        .bind(self.file.to_string_lossy())
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+        sqlx::query("insert into media_metadata (media_id, hash, size) values ($1, $2, $3)")
+            .bind(id)
+            .bind(&self.hash)
+            .bind(png_bytes().len() as i64)
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        (tx, id)
+    }
+
+    /// The server after a restart, which tries at once.
+    fn restarted(&self) -> AppState {
+        AppState {
+            uploads: Default::default(),
+            ..(*self.app.state).clone()
+        }
+    }
+
+    fn next_try(&self) -> tokio::task::JoinHandle<usize> {
+        let state = self.restarted();
+        tokio::spawn(async move {
+            use crate::media::services::FinishService;
+            FinishService::finish_leftovers(&state, std::time::Duration::ZERO)
+                .await
+                .unwrap()
+        })
+    }
+
+    fn assert_file_is_whole(&self) {
+        assert_eq!(std::fs::read(&self.file).ok(), Some(png_bytes()));
+    }
+}
+
+/// Until `work` waits for a lock another transaction holds, or is done.
+async fn waits_or_ends<T>(pool: &PgPool, work: &tokio::task::JoinHandle<T>) {
+    while !work.is_finished() {
+        let waits: bool = sqlx::query_scalar(
+            "select exists(select 1 from pg_locks l join pg_database d on d.oid = l.database
+                           where not l.granted and d.datname = current_database())",
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        if waits {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_commit_that_lands_during_the_next_try_keeps_its_file(pool: PgPool) {
+    let late = LateCommit::new(&pool).await;
+    let (mut earlier, id) = late.earlier_try(&pool).await;
+    // The next try can look for the name, but for the hash only after the commit.
+    sqlx::query("lock table media_metadata in access exclusive mode")
+        .execute(&mut *earlier)
+        .await
+        .unwrap();
+
+    let next = late.next_try();
+    waits_or_ends(&pool, &next).await;
+    earlier.commit().await.unwrap();
+    assert_eq!(next.await.unwrap(), 1);
+
+    late.assert_file_is_whole();
+    assert_eq!(count(&pool, "media").await, 1);
+    assert_eq!(finish_folders(&late.app), 0);
+    // The answer a client gets that asks again.
+    let done = files_under(late.app.upload_dir.path())
+        .into_iter()
+        .find(|p| p.extension().is_some_and(|e| e == "done"))
+        .unwrap();
+    let done: Value = serde_json::from_slice(&std::fs::read(done).unwrap()).unwrap();
+    assert_eq!(done["result"]["media_id"], id, "{done}");
+    assert_eq!(done["result"]["file_id"], late.name(), "{done}");
+    assert_eq!(done["result"]["duplicate"], false, "{done}");
+}
+
+/// Passes connections on to the test database until they are cut. Postgres doesn't notice that
+/// before the sender is dropped.
+async fn wire(pool: &PgPool) -> (PgPool, tokio::sync::watch::Sender<bool>) {
+    use tokio::net::{TcpListener, TcpStream};
+
+    let options = (*pool.connect_options()).clone();
+    let postgres = (options.get_host().to_string(), options.get_port());
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (cut, is_cut) = tokio::sync::watch::channel(false);
+    tokio::spawn(async move {
+        while let Ok((mut app, _)) = listener.accept().await {
+            let (postgres, mut is_cut) = (postgres.clone(), is_cut.clone());
+            tokio::spawn(async move {
+                let mut server = TcpStream::connect(postgres).await.unwrap();
+                tokio::select! {
+                    _ = tokio::io::copy_bidirectional(&mut app, &mut server) => {}
+                    () = async { drop(is_cut.wait_for(|cut| *cut).await) } => {
+                        drop(app);
+                        while is_cut.changed().await.is_ok() {}
+                    }
+                }
+            });
+        }
+    });
+    let through = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(3)
+        .connect_with(options.host("127.0.0.1").port(port).application_name("cut"))
+        .await
+        .unwrap();
+    (through, cut)
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_commit_whose_connection_is_lost_makes_no_second_row(pool: PgPool) {
+    // Every commit of a photo takes two seconds.
+    sqlx::raw_sql(
+        "create function slow() returns trigger language plpgsql as
+           'begin perform pg_sleep(2); return null; end';
+         create constraint trigger slow after insert on media
+           deferrable initially deferred for each row execute function slow();",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let (through, cut) = wire(&pool).await;
+    let app = test_app(through);
+    let (alice, _) = app.user("alice").await;
+
+    let png = png_bytes();
+    let (res, ()) = tokio::join!(
+        app.upload_chunk_with_id(&alice, "a.png", Some("late"), 0, 1, &png),
+        async {
+            let commits = "select exists(select 1 from pg_stat_activity
+                                         where datname = current_database() and wait_event = 'PgSleep')";
+            while !sqlx::query_scalar::<_, bool>(commits)
+                .fetch_one(&pool)
+                .await
+                .unwrap()
+            {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+            cut.send(true).unwrap();
+        }
+    );
+    assert_eq!(res.status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(count(&pool, "media").await, 0, "not saved yet");
+
+    let state = AppState {
+        db: pool.clone(),
+        uploads: Default::default(),
+        ..(*app.state).clone()
+    };
+    let finished =
+        crate::media::services::FinishService::finish_leftovers(&state, std::time::Duration::ZERO)
+            .await
+            .unwrap();
+    assert_eq!(finished, 1);
+    assert_eq!(count(&pool, "media").await, 1);
+    let files = stored_media_files(app.upload_dir.path());
+    assert_eq!(files.len(), 1);
+    assert_eq!(std::fs::read(&files[0]).unwrap(), png);
+
+    // The test database can only be removed without them.
+    drop(cut);
+    let others = "select count(*) from pg_stat_activity
+                  where datname = current_database() and application_name = 'cut'";
+    while sqlx::query_scalar::<_, i64>(others)
+        .fetch_one(&pool)
+        .await
+        .unwrap()
+        > 0
+    {
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+}
+
+impl LateCommit {
+    /// The photo is stored and deleted for good, but its file isn't removed yet. The same one
+    /// sent again gets the same name.
+    async fn delete_for_good(&self, pool: &PgPool) {
+        let (first, id) = self.earlier_try(pool).await;
+        first.commit().await.unwrap();
+        sqlx::query("update media set trashed_at = now(), deleted_at = now()")
+            .execute(pool)
+            .await
+            .unwrap();
+        sqlx::query("insert into files_to_remove (media_id) values ($1)")
+            .bind(id)
+            .execute(pool)
+            .await
+            .unwrap();
+    }
+
+    fn remove_files(&self) -> tokio::task::JoinHandle<Option<usize>> {
+        let state = self.restarted();
+        tokio::spawn(async move {
+            use crate::media::services::TrashService;
+            TrashService::remove_leftover_files(&state).await.ok()
+        })
+    }
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn emptying_the_trash_keeps_the_file_of_a_commit_that_lands_late(pool: PgPool) {
+    let late = LateCommit::new(&pool).await;
+    late.delete_for_good(&pool).await;
+    let (again, _) = late.earlier_try(&pool).await;
+
+    let removal = late.remove_files();
+    waits_or_ends(&pool, &removal).await;
+    again.commit().await.unwrap();
+    assert_eq!(removal.await.unwrap(), Some(1));
+    late.assert_file_is_whole();
+    assert_eq!(count(&pool, "files_to_remove").await, 0);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn emptying_the_trash_removes_nothing_when_it_waits_too_long(pool: PgPool) {
+    let late = LateCommit::new(&pool).await;
+    late.delete_for_good(&pool).await;
+    let (again, _) = late.earlier_try(&pool).await;
+
+    assert_eq!(late.remove_files().await.unwrap(), None);
+    late.assert_file_is_whole();
+    assert_eq!(count(&pool, "files_to_remove").await, 1);
+
+    // That one was never saved.
+    again.rollback().await.unwrap();
+    assert_eq!(late.remove_files().await.unwrap(), Some(1));
+    assert!(!late.file.exists());
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_try_that_waits_too_long_for_an_earlier_one_changes_nothing(pool: PgPool) {
+    let late = LateCommit::new(&pool).await;
+    let (earlier, _) = late.earlier_try(&pool).await;
+
+    assert_eq!(late.next_try().await.unwrap(), 0);
+    late.assert_file_is_whole();
+    assert_eq!(finish_folders(&late.app), 1, "its chunks are kept");
+    assert_eq!(count(&pool, "media").await, 0);
+
+    // That one was never saved.
+    earlier.rollback().await.unwrap();
+    assert_eq!(late.next_try().await.unwrap(), 1);
+    late.assert_file_is_whole();
+    assert_eq!(finish_folders(&late.app), 0);
+    assert_eq!(count(&pool, "media").await, 1);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_duplicate_removes_the_leftover_of_an_earlier_try(pool: PgPool) {
+    let late = LateCommit::new(&pool).await;
+    // Sent again as another upload, which is stored.
+    late.app
+        .upload_one(&late.token, "b.png", &png_bytes())
+        .await;
+    assert_eq!(stored_media_files(late.app.upload_dir.path()).len(), 2);
+
+    assert_eq!(late.next_try().await.unwrap(), 1);
+    assert!(!late.file.exists());
+    assert_eq!(stored_media_files(late.app.upload_dir.path()).len(), 1);
+    assert_eq!(count(&pool, "media").await, 1);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_file_that_a_row_points_to_is_no_leftover(pool: PgPool) {
+    let late = LateCommit::new(&pool).await;
+    late.app
+        .upload_one(&late.token, "b.png", &png_bytes())
+        .await;
+    // Nothing makes such a row, but if there is one, its photo must stay.
+    sqlx::query(
+        "insert into media (user_id, filename, filepath, media_type, trashed_at)
+         values ($1, 'other.png', $2, 1, now())",
+    )
+    .bind(late.user_id)
+    .bind(late.file.to_string_lossy())
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    assert_eq!(late.next_try().await.unwrap(), 1);
+    late.assert_file_is_whole();
+}
+
+/// Whoever holds a lock on a photo's content must not wait for a second connection: with all of
+/// them taken by others that do the same, nobody would go on.
+#[sqlx::test(migrations = "./migrations")]
+async fn one_connection_is_enough_to_store_repair_restore_and_remove(pool: PgPool) {
+    let one = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .acquire_timeout(std::time::Duration::from_secs(5))
+        .connect_with((*pool.connect_options()).clone())
+        .await
+        .unwrap();
+    let app = test_app(one);
+    let (alice, _) = app.user("alice").await;
+    let id = app.upload_one(&alice, "a.png", &png_bytes()).await["media_id"].clone();
+    let uri = format!("/media/{id}");
+    let file = stored_media_files(app.upload_dir.path()).remove(0);
+
+    std::fs::write(&file, "damaged").unwrap();
+    app.json(Method::DELETE, &uri, &alice, None).await;
+    let res = app.upload_one(&alice, "a.png", &png_bytes()).await;
+    assert_eq!(res["media_id"], id, "{res}");
+    assert_eq!(
+        (&res["repaired"], &res["restored"]),
+        (&json!(true), &json!(true))
+    );
+    assert_eq!(std::fs::read(&file).unwrap(), png_bytes());
+
+    app.json(Method::DELETE, &uri, &alice, None).await;
+    app.json(Method::DELETE, &format!("{uri}/permanent"), &alice, None)
+        .await;
+    assert!(!file.exists());
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn uploads_that_wait_for_earlier_tries_leave_connections_for_others(pool: PgPool) {
+    use sha2::Digest;
+
+    let few = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(6)
+        .acquire_timeout(std::time::Duration::from_secs(1))
+        .connect_with((*pool.connect_options()).clone())
+        .await
+        .unwrap();
+    let app = test_app(few);
+    let (alice, _) = app.user("alice").await;
+    let user_id: i32 = sqlx::query_scalar("select id from users where username = 'alice'")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let photos: Vec<_> = (0..8).map(png_variant).collect();
+    let mut earlier = pool.begin().await.unwrap();
+    for photo in &photos {
+        let hash = sha2::Sha256::digest(photo);
+        sqlx::query("select pg_advisory_xact_lock($1, $2)")
+            .bind(user_id)
+            .bind(i32::from_be_bytes(hash[..4].try_into().unwrap()))
+            .execute(&mut *earlier)
+            .await
+            .unwrap();
+    }
+
+    let app = std::sync::Arc::new(app);
+    let mut uploads = tokio::task::JoinSet::new();
+    for photo in photos {
+        let (app, alice) = (app.clone(), alice.clone());
+        uploads.spawn(async move {
+            let res = app.upload_chunk(&alice, "a.png", 0, 1, &photo).await;
+            res.status
+        });
+    }
+    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    app.list(&alice).await;
+
+    earlier.rollback().await.unwrap();
+    let statuses = uploads.join_all().await;
+    assert!(statuses.iter().all(|s| s.is_success()), "{statuses:?}");
+    assert_eq!(count(&pool, "media").await, 8);
+}
+
 #[sqlx::test(migrations = "./migrations")]
 async fn a_finished_retry_clears_the_failed_try(pool: PgPool) {
     let app = test_app(pool.clone());

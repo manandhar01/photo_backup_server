@@ -438,12 +438,15 @@ impl IntegrityService {
     }
 
     /// Forgets the issues of one media item, e.g. after it was repaired.
-    pub async fn clear_media_issues(pool: &sqlx::PgPool, media_id: i32) -> Result<(), sqlx::Error> {
+    pub async fn clear_media_issues(
+        db: impl sqlx::PgExecutor<'_>,
+        media_id: i32,
+    ) -> Result<(), sqlx::Error> {
         sqlx::query!(
             r#"delete from integrity_issues where media_id = $1"#,
             media_id
         )
-        .execute(pool)
+        .execute(db)
         .await?;
 
         Ok(())

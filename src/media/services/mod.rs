@@ -1,5 +1,6 @@
 pub mod capture_date_service;
 pub mod cleanup_service;
+pub mod content_lock;
 pub mod device_details_service;
 pub mod download_service;
 pub mod file_service;
