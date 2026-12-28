@@ -49,7 +49,10 @@ fn validate_registration(payload: &RegisterRequestDto) -> Result<(), AppError> {
 
 async fn record_login_activity(pool: &PgPool, activity: LoginActivityDto) {
     if let Err(e) = LoginActivityService::create_log(pool, activity).await {
-        tracing::error!("Failed to save login activity: {e}");
+        tracing::error!(
+            "Failed to save login activity: {}",
+            mainstay::cause::of_database(&e)
+        );
     }
 }
 
@@ -184,7 +187,11 @@ pub async fn refresh_tokens(
         Ok(response) => response,
         Err(e) => {
             record_login_activity(&state.db, activity).await;
-            warn!("Token refresh failed: user_id={}, reason={e:?}", user.id);
+            warn!(
+                "Token refresh failed: user_id={}, reason={}",
+                user.id,
+                e.for_log()
+            );
             return Err(e);
         }
     };

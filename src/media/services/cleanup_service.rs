@@ -1,3 +1,4 @@
+use mainstay::cause;
 use std::{
     path::Path,
     time::{Duration, SystemTime},
@@ -60,7 +61,16 @@ impl CleanupService {
                 match result {
                     Ok(()) => removed += 1,
                     Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                    Err(e) => tracing::warn!("Could not remove {}: {e}", path.display()),
+                    Err(e) => {
+                        // Uploads are in folders named after the user's uuid. Anything else is
+                        // somebody's own, so its name is left out.
+                        let user = user_dir.file_name().to_string_lossy().parse::<uuid::Uuid>();
+                        let user = user.map_or("unknown".into(), |uuid| uuid.to_string());
+                        tracing::warn!(
+                            "Could not remove an abandoned upload of the user with uuid {user}: {}",
+                            cause::of(&e.into())
+                        );
+                    }
                 }
             }
         }

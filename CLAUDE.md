@@ -69,6 +69,9 @@ working. Read how both clients use a route before changing what it answers.
 - **Files that must survive a power cut:** write them with `utility::durable`. Make others under a
   `.part` name and rename them, so that nobody sees half a file.
 - **Blocking work** (files, hashing, images) goes in `spawn_blocking`.
+- **Logging errors:** never `{e}` or `{e:?}`, which can quote a file name or a value. Use
+  `mainstay::cause` (`of`, `of_database`), or `AppError::for_log`, and name the item by its id. What
+  `ffmpeg` and `pg_dump` say isn't logged either, only how they ended.
 - **Settings:** add them to `config/mod.rs` with a check. A test fails if one isn't in `docs/running.md` and
   `env.example`.
 - **Bug fixes** start with a test that fails.

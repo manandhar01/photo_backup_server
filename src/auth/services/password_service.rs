@@ -1,6 +1,9 @@
 //! Checking passwords without telling who has an account.
 
-use mainstay::password::{self, PasswordError, Verdict};
+use mainstay::{
+    cause,
+    password::{self, PasswordError, Verdict},
+};
 use sqlx::PgPool;
 
 use crate::errors::app_error::AppError;
@@ -72,7 +75,11 @@ impl PasswordService {
         match UserService::replace_password(pool, user.id, stored, &new).await {
             Ok(true) => tracing::info!("Upgraded the stored password of user {}", user.id),
             Ok(false) => {} // changed meanwhile
-            Err(e) => tracing::warn!("Could not upgrade the password of user {}: {e}", user.id),
+            Err(e) => tracing::warn!(
+                "Could not upgrade the password of user {}: {}",
+                user.id,
+                cause::of_database(&e)
+            ),
         }
     }
 }

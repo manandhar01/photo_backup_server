@@ -13,6 +13,7 @@
 //! for another try. Each folder's note fixes the photo's file name, so trying again never makes
 //! a second copy.
 
+use mainstay::cause;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::HashMap,
@@ -209,7 +210,8 @@ impl Shared {
         let name = dir.file_name().unwrap_or_default().to_string_lossy();
         tracing::error!(
             "Upload {name} of user {user_id} is complete but couldn't be finished (try {tries}): \
-             {e:?}. Its chunks are kept; next try in {} min",
+             {}. Its chunks are kept; next try in {} min",
+            e.for_log(),
             wait.as_secs() / 60
         );
     }
@@ -426,7 +428,10 @@ impl FinishService {
     async fn remove_chunks(dir: &Path) {
         let _ = fs::remove_file(dir.join(NOTE)).await;
         if let Err(e) = fs::remove_dir_all(dir).await {
-            tracing::warn!("Could not remove the chunks of a finished upload: {e}");
+            tracing::warn!(
+                "Could not remove the chunks of a finished upload: {}",
+                cause::of(&e.into())
+            );
         }
     }
 
@@ -697,6 +702,7 @@ impl FinishService {
                 let mime_type = metadata.mime_type.as_deref().unwrap_or_default();
                 if !PhotoService::is_browser_displayable(mime_type)
                     && let Err(e) = PhotoService::generate_photo_preview(
+                        media.id,
                         &media.filepath,
                         preview_path,
                         expected,
@@ -704,16 +710,27 @@ impl FinishService {
                     )
                     .await
                 {
-                    tracing::warn!("Preview generation failed for media {}: {e:?}", media.id);
+                    tracing::warn!(
+                        "Preview generation failed for media {}: {}",
+                        media.id,
+                        e.for_log()
+                    );
                 }
 
-                PhotoService::generate_photo_thumbnail(&media.filepath, thumbnail_path, expected, 0)
-                    .await
+                PhotoService::generate_photo_thumbnail(
+                    media.id,
+                    &media.filepath,
+                    thumbnail_path,
+                    expected,
+                    0,
+                )
+                .await
             }
             MediaTypeEnum::Video => {
                 // Browser-friendly copy, made in the background.
                 state.playback.wake();
                 VideoService::generate_video_thumbnail(
+                    media.id,
                     &media.filepath,
                     thumbnail_path,
                     THUMBNAIL_SIZE,
@@ -732,7 +749,11 @@ impl FinishService {
             }
             // Thumbnails are regenerated on demand, so this is not fatal.
             Err(e) => {
-                tracing::warn!("Thumbnail generation failed for media {}: {e:?}", media.id);
+                tracing::warn!(
+                    "Thumbnail generation failed for media {}: {}",
+                    media.id,
+                    e.for_log()
+                );
             }
         }
     }
@@ -773,7 +794,10 @@ impl FinishService {
             };
 
             let dates = if mime_type.starts_with("image/") {
-                PhotoService::extract_photo_metadata(&path, &mut metadata)
+                // The upload's folder; see `Shared::record`.
+                let upload = filepath.parent().and_then(Path::file_name);
+                let name = format!("upload {}", upload.unwrap_or_default().to_string_lossy());
+                PhotoService::extract_photo_metadata(&path, &name, &mut metadata)
             } else {
                 probe.map_or_else(FileDates::default, |probe| {
                     VideoService::extract_video_metadata(probe, &mut metadata)
@@ -819,7 +843,9 @@ impl FinishService {
             match Self::finish_leftovers(&state, SETTLED).await {
                 Ok(0) => {}
                 Ok(n) => tracing::info!("Finished {n} upload(s) left complete"),
-                Err(e) => tracing::warn!("Looking for unfinished uploads failed: {e:?}"),
+                Err(e) => {
+                    tracing::warn!("Looking for unfinished uploads failed: {}", e.for_log())
+                }
             }
             tokio::time::sleep(RETRY_TICK).await;
         }
@@ -861,7 +887,10 @@ impl FinishService {
         let folders = match Self::upload_folders(upload_dir).await {
             Ok(folders) => folders,
             Err(e) => {
-                tracing::warn!("Looking for unfinished uploads failed: {e:?}");
+                tracing::warn!(
+                    "Looking for unfinished uploads failed: {}",
+                    cause::of(&e.into())
+                );
                 return;
             }
         };
@@ -874,7 +903,10 @@ impl FinishService {
             if !receiving.exists()
                 && let Err(e) = fs::rename(&dir, &receiving).await
             {
-                tracing::warn!("Could not recover an unfinished upload: {e}");
+                tracing::warn!(
+                    "Could not recover an unfinished upload: {}",
+                    cause::of(&e.into())
+                );
             }
         }
     }

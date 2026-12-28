@@ -4,8 +4,8 @@ use axum::{
     http::{HeaderMap, HeaderValue, Method, header},
     routing::get,
 };
-use mainstay::{health::Health, serve::Stop};
-use sqlx::{PgPool, postgres::PgPoolOptions};
+use mainstay::{cause, health::Health, serve::Stop};
+use sqlx::{PgPool, migrate::MigrateError, postgres::PgPoolOptions};
 use std::{
     net::{IpAddr, SocketAddr},
     path::PathBuf,
@@ -105,7 +105,7 @@ impl AppState {
 /// Brings the database up to date, creating the tables in an empty one. The same as
 /// `sqlx migrate run`, and it carries on where that left off. Refuses a database that a newer
 /// version of the server has already changed.
-pub async fn migrate(pool: &sqlx::PgPool) -> Result<(), sqlx::migrate::MigrateError> {
+pub async fn migrate(pool: &sqlx::PgPool) -> Result<(), MigrateError> {
     sqlx::migrate!().run(pool).await
 }
 
@@ -117,12 +117,35 @@ pub async fn connect(settings: &Settings) -> Result<sqlx::PgPool, String> {
         .acquire_timeout(std::time::Duration::from_secs(10))
         .connect(settings.database_url.expose())
         .await
-        .map_err(|e| format!("can't connect to the database: {e}"))?;
+        .map_err(|e| format!("can't connect to the database: {}", cause::of_database(&e)))?;
     tracing::info!("Connection to the database is successful");
-    migrate(&pool)
-        .await
-        .map_err(|e| format!("can't update the database: {e}"))?;
+    migrate(&pool).await.map_err(|e| update_failed(&e))?;
     Ok(pool)
+}
+
+/// Why the database couldn't be updated, for the log.
+pub(crate) fn update_failed(e: &MigrateError) -> String {
+    let why = match e {
+        MigrateError::Execute(e) => cause::of_database(e),
+        MigrateError::ExecuteMigration(e, version) => {
+            // A migration's own `RAISE EXCEPTION`: it tells the owner what to do, and names
+            // only ids.
+            let raised = e
+                .as_database_error()
+                .filter(|e| e.code().as_deref() == Some("P0001"));
+            let why = raised.map_or_else(|| cause::of_database(e), |e| e.message().into());
+            format!("migration {version}: {why}")
+        }
+        // About the migrations themselves, by number.
+        MigrateError::VersionMissing(_)
+        | MigrateError::VersionMismatch(_)
+        | MigrateError::VersionNotPresent(_)
+        | MigrateError::VersionTooOld(..)
+        | MigrateError::VersionTooNew(..)
+        | MigrateError::Dirty(_) => e.to_string(),
+        _ => "the migrations can't be run".into(),
+    };
+    format!("can't update the database: {why}")
 }
 
 /// Connects to the database, brings it up to date and builds the router.

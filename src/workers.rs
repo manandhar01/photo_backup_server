@@ -4,7 +4,10 @@
 //! start. After an error or a panic it is tried again.
 
 use chrono::Utc;
-use mainstay::workers::Workers;
+use mainstay::{
+    cause::{self, Safe},
+    workers::Workers,
+};
 use std::{future::Future, sync::Arc, time::Duration};
 
 use crate::app::AppState;
@@ -26,12 +29,18 @@ pub async fn start(state: &Arc<AppState>) -> Workers {
     match IntegrityService::mark_interrupted(&state.db).await {
         Ok(0) => {}
         Ok(n) => tracing::warn!("Marked {n} interrupted integrity scan(s) as failed"),
-        Err(e) => tracing::error!("Could not reset interrupted integrity scans: {e}"),
+        Err(e) => tracing::error!(
+            "Could not reset interrupted integrity scans: {}",
+            cause::of_database(&e)
+        ),
     }
     match BackupService::mark_interrupted(&state.db).await {
         Ok(0) => {}
         Ok(n) => tracing::warn!("Marked {n} interrupted backup(s) as failed"),
-        Err(e) => tracing::error!("Could not reset interrupted backups: {e}"),
+        Err(e) => tracing::error!(
+            "Could not reset interrupted backups: {}",
+            cause::of_database(&e)
+        ),
     }
 
     // Sets the folders up, or says so in the log if a disk is missing. The server runs without it:
@@ -65,7 +74,7 @@ pub async fn start(state: &Arc<AppState>) -> Workers {
     }
     match &state.backup {
         Some(config) => {
-            tracing::info!("Backups go to {}", config.dir.display());
+            tracing::info!("Backups go to the folder in BACKUP_DIR");
             if config.interval.is_some() {
                 every(w, "backups", HOUR, state, |state| async move {
                     BackupService::run_if_due(&state).await
@@ -121,8 +130,8 @@ fn every<F, Fut>(
     });
 }
 
-fn described(e: AppError) -> anyhow::Error {
-    anyhow::anyhow!("{e:?}")
+pub(crate) fn described(e: AppError) -> anyhow::Error {
+    Safe(e.for_log()).into()
 }
 
 async fn upgrade_thumbnails(state: Arc<AppState>) -> Result<(), AppError> {

@@ -1,4 +1,7 @@
-use mainstay::serve::{Server, Stop};
+use mainstay::{
+    cause,
+    serve::{Server, Stop},
+};
 use std::{io, process::ExitCode, time::Duration};
 use tokio::net::TcpListener;
 use tracing_subscriber::EnvFilter;
@@ -42,7 +45,7 @@ fn main() -> ExitCode {
         .init();
 
     let result = tokio::runtime::Runtime::new()
-        .map_err(|e| e.to_string())
+        .map_err(|e| cause::of(&e.into()))
         .and_then(|runtime| {
             let result = runtime.block_on(run());
             // Otherwise the end would wait for work on files, however long that takes.
@@ -70,14 +73,15 @@ async fn run() -> Result<(), String> {
             .map_err(|e| format!("{e}. Nothing was changed"));
     }
     let port = settings.port;
-    let stop = Stop::on_signal().map_err(|e| e.to_string())?;
+    let stop = Stop::on_signal().map_err(|e| cause::of(&e.into()))?;
     let (app, state) = tokio::select! {
         biased;
         () = stop.stopped() => return Ok(()),
         created = create_app(settings, stop.clone()) => created?,
     };
 
-    let cant_listen = |e: io::Error| format!("can't listen on port {port}: {e}");
+    let cant_listen =
+        |e: io::Error| format!("can't listen on port {port}: {}", cause::of(&e.into()));
     let listener = TcpListener::bind(("0.0.0.0", port))
         .await
         .map_err(cant_listen)?;
@@ -96,7 +100,7 @@ async fn run() -> Result<(), String> {
         request_limits::finish(state.changes.clone(), UNFINISHED_WORK),
         workers.stop(UNFINISHED_WORK),
     );
-    served.map_err(|e| e.to_string())
+    served.map_err(|e| cause::of(&e.into()))
 }
 
 /// `accept-folder uploads` or `accept-folder backups`: the owner says that the disk mounted there
@@ -116,6 +120,6 @@ async fn accept_folder(settings: &Settings, arguments: &[String]) -> Result<(), 
         .await
         .map_err(|e| match e {
             AppError::BadRequest(reason) | AppError::ServiceUnavailable(reason) => reason,
-            e => format!("{e:?}"),
+            e => e.for_log(),
         })
 }

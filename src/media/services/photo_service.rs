@@ -5,6 +5,7 @@ use image::{
     imageops::FilterType, metadata::Orientation,
 };
 use imageinfo::ImageInfo;
+use mainstay::cause;
 use std::{
     fs::{self, File},
     io::{BufWriter, Seek},
@@ -36,12 +37,20 @@ fn aspect_matches(w: u32, h: u32, exp_w: u32, exp_h: u32) -> bool {
 pub struct PhotoService {}
 
 impl PhotoService {
-    /// Fills in what the file says about itself and returns its date clues.
-    pub fn extract_photo_metadata(path: &str, metadata: &mut MediaMetadataModel) -> FileDates {
+    /// Fills in what the file says about itself and returns its date clues. The log calls it
+    /// `name`, since its path can be private.
+    pub fn extract_photo_metadata(
+        path: &str,
+        name: &str,
+        metadata: &mut MediaMetadataModel,
+    ) -> FileDates {
         let file = match File::open(path) {
             Ok(file) => file,
             Err(e) => {
-                tracing::warn!("Failed to open {path}: {e}");
+                tracing::warn!(
+                    "Failed to open the photo of {name}: {}",
+                    cause::of(&e.into())
+                );
                 return FileDates::default();
             }
         };
@@ -179,18 +188,20 @@ impl PhotoService {
     }
 
     pub async fn generate_photo_thumbnail(
+        media_id: i32,
         filepath: &str,
         thumbnail_path: PathBuf,
         expected: Option<(u32, u32)>,
         rotation: i16,
     ) -> Result<PathBuf, AppError> {
         let img = Self::rotate(
-            Self::load_upright(filepath, THUMBNAIL_SIZE, expected).await?,
+            Self::load_upright(media_id, filepath, THUMBNAIL_SIZE, expected).await?,
             rotation,
         );
 
         tokio::task::spawn_blocking(move || {
-            ThumbnailService::write(&thumbnail_path, &img).map_err(ThumbnailService::failed)
+            ThumbnailService::write(&thumbnail_path, &img)
+                .map_err(|e| ThumbnailService::failed(media_id, &cause::of(&e.into())))
         })
         .await
         .map_err(|_| AppError::internal())?
@@ -199,13 +210,14 @@ impl PhotoService {
     /// Writes a browser-viewable JPEG (long edge at most PREVIEW_MAX_DIM) for
     /// formats browsers can't show, such as HEIC.
     pub async fn generate_photo_preview(
+        media_id: i32,
         filepath: &str,
         preview_path: PathBuf,
         expected: Option<(u32, u32)>,
         rotation: i16,
     ) -> Result<PathBuf, AppError> {
         let img = Self::rotate(
-            Self::load_upright(filepath, PREVIEW_MAX_DIM, expected).await?,
+            Self::load_upright(media_id, filepath, PREVIEW_MAX_DIM, expected).await?,
             rotation,
         );
 
@@ -226,8 +238,11 @@ impl PhotoService {
             JpegEncoder::new_with_quality(file, PREVIEW_JPEG_QUALITY)
                 .encode_image(&img.to_rgb8())
                 .map_err(|e| {
-                    tracing::warn!("Failed to encode preview: {e}");
-                    AppError::InternalServerError("Failed to generate preview".into())
+                    tracing::warn!(
+                        "Failed to encode the preview of media {media_id}: {}",
+                        ThumbnailService::image_problem(e)
+                    );
+                    AppError::InternalServerError("Failed to generate preview")
                 })?;
             fs::rename(&partial, &preview_path)?;
 
@@ -243,6 +258,7 @@ impl PhotoService {
     /// ratio doesn't match the stored dimensions: an old ffmpeg decodes only
     /// one tile of a tiled HEIC, which would make a wrong-but-plausible image.
     async fn load_upright(
+        media_id: i32,
         filepath: &str,
         max_dim: u32,
         expected: Option<(u32, u32)>,
@@ -256,9 +272,12 @@ impl PhotoService {
             Ok(img) => return Ok(img),
             Err(e) => e,
         };
-        tracing::debug!("image crate can't decode {filepath} ({error}); trying ffmpeg");
+        tracing::debug!(
+            "image crate can't decode media {media_id} ({}); trying ffmpeg",
+            ThumbnailService::image_problem(error)
+        );
 
-        let ppm = VideoService::decode_still_ppm(filepath).await?;
+        let ppm = VideoService::decode_still_ppm(media_id, filepath).await?;
         let img = tokio::task::spawn_blocking(move || {
             image::load_from_memory_with_format(&ppm, image::ImageFormat::Pnm).map(|img| {
                 // Shrink once here so callers work on a bounded image.
@@ -272,22 +291,23 @@ impl PhotoService {
         .await
         .map_err(|_| AppError::internal())?
         .map_err(|e| {
-            tracing::warn!("Unreadable ffmpeg output for {filepath}: {e}");
-            AppError::InternalServerError("Failed to decode image".into())
+            tracing::warn!(
+                "Unreadable ffmpeg output for media {media_id}: {}",
+                ThumbnailService::image_problem(e)
+            );
+            AppError::InternalServerError("Failed to decode image")
         })?;
 
         if let Some((w, h)) = expected
             && !aspect_matches(img.width(), img.height(), w, h)
         {
             tracing::warn!(
-                "ffmpeg decoded {filepath} as {}x{}, expected the aspect of {w}x{h}; \
+                "ffmpeg decoded media {media_id} as {}x{}, expected the aspect of {w}x{h}; \
                      tiled HEIC needs ffmpeg 8.1 or newer",
                 img.width(),
                 img.height()
             );
-            return Err(AppError::InternalServerError(
-                "Failed to decode image".into(),
-            ));
+            return Err(AppError::InternalServerError("Failed to decode image"));
         }
 
         Ok(img)

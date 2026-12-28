@@ -1,3 +1,4 @@
+use mainstay::cause;
 use std::{
     collections::{HashMap, HashSet},
     path::{Path, PathBuf},
@@ -105,7 +106,7 @@ impl IntegrityService {
             () = state.stop.stopped() => {
                 tracing::warn!("Integrity scan {scan_id} interrupted: the server is stopping");
                 if let Err(e) = Self::mark_interrupted(pool).await {
-                    tracing::error!("Could not record that scan {scan_id} was interrupted: {e}");
+                    tracing::error!("Could not record that scan {scan_id} was interrupted: {}", cause::of_database(&e));
                 }
                 return false;
             }
@@ -119,7 +120,7 @@ impl IntegrityService {
                 true
             }
             Err(e) => {
-                tracing::error!("Integrity scan {scan_id} failed: {e:?}");
+                tracing::error!("Integrity scan {scan_id} failed: {}", e.for_log());
                 let reason = match e {
                     AppError::ServiceUnavailable(reason) => reason,
                     _ => "The scan stopped because of a server error".into(),
@@ -134,7 +135,10 @@ impl IntegrityService {
                 .execute(pool)
                 .await;
                 if let Err(e) = recorded {
-                    tracing::error!("Could not record that scan {scan_id} failed: {e}");
+                    tracing::error!(
+                        "Could not record that scan {scan_id} failed: {}",
+                        cause::of_database(&e)
+                    );
                 }
                 false
             }

@@ -1,4 +1,5 @@
 use chrono::Utc;
+use mainstay::cause;
 use sqlx::{PgExecutor, PgPool, PgTransaction};
 use std::path::{Path, PathBuf};
 
@@ -131,8 +132,8 @@ impl UserService {
         let user_dir = Self::user_dir(upload_dir, user);
 
         tokio::fs::create_dir_all(&user_dir).await.map_err(|e| {
-            tracing::error!("Failed to create user directory: {e}");
-            AppError::InternalServerError("Failed to create user directory".to_string())
+            tracing::error!("Failed to create user directory: {}", cause::of(&e.into()));
+            AppError::InternalServerError("Failed to create user directory")
         })?;
 
         Ok(user_dir)

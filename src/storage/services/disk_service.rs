@@ -1,3 +1,4 @@
+use mainstay::cause;
 use std::path::Path;
 
 use crate::errors::app_error::AppError;
@@ -49,8 +50,8 @@ impl DiskService {
             Ok(_) => Ok(()),
             Err(e) => {
                 tracing::warn!(
-                    "Could not check free space for {}: {e}",
-                    upload_dir.display()
+                    "Could not check the free space in UPLOAD_DIR: {}",
+                    cause::of(&e.into())
                 );
                 Ok(())
             }

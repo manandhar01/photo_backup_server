@@ -1,4 +1,5 @@
 use chrono::{DateTime, Utc};
+use mainstay::cause;
 use std::{
     collections::{BTreeSet, HashMap, HashSet},
     path::{Path, PathBuf},
@@ -280,7 +281,10 @@ impl TrashService {
     async fn remove_files_now(state: &AppState, deleted: &[MediaModel]) {
         for batch in deleted.chunks(FILES_AT_ONCE) {
             if let Err(e) = Self::remove_files(state, batch).await {
-                tracing::warn!("The files of some deleted media stay for now: {e:?}");
+                tracing::warn!(
+                    "The files of some deleted media stay for now: {}",
+                    e.for_log()
+                );
             }
         }
     }
@@ -369,7 +373,11 @@ impl TrashService {
             if let Err(e) = fs::remove_file(&path).await
                 && e.kind() != std::io::ErrorKind::NotFound
             {
-                tracing::warn!("Failed to remove a file of media {}: {e}", media.id);
+                tracing::warn!(
+                    "Failed to remove a file of media {}: {}",
+                    media.id,
+                    cause::of(&e.into())
+                );
                 return false;
             }
         }

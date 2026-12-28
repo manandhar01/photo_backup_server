@@ -5,6 +5,7 @@
 //! [`FolderService::check`] before writing or removing anything, and before taking "no such file"
 //! for an answer.
 
+use mainstay::cause;
 use sqlx::PgPool;
 use std::{
     fs, io,
@@ -33,6 +34,14 @@ impl Folder {
         [Folder::Uploads, Folder::Backups]
             .into_iter()
             .find(|f| f.name() == name)
+    }
+
+    /// The setting that says where it is. The log names this, not the path, which can be private.
+    fn setting(self) -> &'static str {
+        match self {
+            Folder::Uploads => "UPLOAD_DIR",
+            Folder::Backups => "BACKUP_DIR",
+        }
     }
 
     /// Hidden, so that backups and scans pass over it.
@@ -73,9 +82,9 @@ impl Mark {
             Ok(Some(found)) if found == self.marker => return Ok(()),
             Ok(Some(_)) => "the marker file there belongs to another disk".to_string(),
             Ok(None) => "the marker file is missing".to_string(),
-            Err(e) => format!("the marker file can't be read: {e}"),
+            Err(e) => format!("the marker file can't be read: {}", cause::of(&e.into())),
         };
-        log_missing(self.folder, self.file.parent(), &problem);
+        log_missing(self.folder, &problem);
         Err(self.folder.missing().into())
     }
 
@@ -93,13 +102,12 @@ impl Mark {
     }
 }
 
-fn log_missing(folder: Folder, dir: Option<&Path>, problem: &str) {
+fn log_missing(folder: Folder, problem: &str) {
     tracing::error!(
-        "The {} folder {} isn't the one this server uses: {problem}. Is its disk mounted? Nothing \
+        "The folder in {} isn't the one this server uses: {problem}. Is its disk mounted? Nothing \
          is written or removed there until it is back. If it is a new disk, see \"Disks\" in \
          docs/running.md",
-        folder.name(),
-        dir.unwrap_or(Path::new("?")).display()
+        folder.setting()
     );
 }
 
@@ -175,13 +183,13 @@ impl FolderService {
             Folder::Backups => Self::lacks_all_backups(pool, dir).await?,
         };
         if let Some(problem) = used_before {
-            log_missing(folder, Some(dir), problem);
+            log_missing(folder, problem);
             return Err(AppError::ServiceUnavailable(folder.missing().into()));
         }
         let new = dir.to_path_buf();
         blocking(move || fs::create_dir_all(new))
             .await?
-            .map_err(|e| Self::cant_write(folder, dir, &e))?;
+            .map_err(|e| Self::cant_write(folder, e))?;
         Self::mark(pool, folder, dir, false).await
     }
 
@@ -244,8 +252,8 @@ impl FolderService {
         let root = dir.to_path_buf();
         if !blocking(move || root.is_dir()).await? {
             return Err(AppError::BadRequest(format!(
-                "there is no folder {}",
-                dir.display()
+                "there is no folder where {} points",
+                folder.setting()
             )));
         }
         Self::mark(pool, folder, dir, true).await.map(drop)
@@ -289,7 +297,7 @@ impl FolderService {
             Ok(marker)
         })
         .await?
-        .map_err(|e: io::Error| Self::cant_write(folder, dir, &e))?;
+        .map_err(|e: io::Error| Self::cant_write(folder, e))?;
 
         sqlx::query!(
             r#"insert into storage_folders (name, marker) values ($1, $2)
@@ -301,15 +309,15 @@ impl FolderService {
         .await
         .map_err(AppError::unavailable)?;
         tx.commit().await.map_err(AppError::unavailable)?;
-        tracing::info!("Set up the {} folder {}", folder.name(), dir.display());
+        tracing::info!("Set up the folder in {}", folder.setting());
         Ok(marker)
     }
 
-    fn cant_write(folder: Folder, dir: &Path, e: &io::Error) -> AppError {
+    fn cant_write(folder: Folder, e: io::Error) -> AppError {
         tracing::error!(
-            "Can't write to the {} folder {}: {e}",
-            folder.name(),
-            dir.display()
+            "Can't write to the folder in {}: {}",
+            folder.setting(),
+            cause::of(&e.into())
         );
         AppError::ServiceUnavailable(format!(
             "The server can't write to its {} disk",

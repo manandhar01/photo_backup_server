@@ -8,6 +8,7 @@ use std::{
 
 use axum::{body::Body, http::header, response::Response};
 use chrono::NaiveDateTime;
+use mainstay::cause;
 use rand::{RngExt, distr::Alphanumeric};
 use tokio::io::{AsyncWriteExt, DuplexStream};
 use tokio_util::io::ReaderStream;
@@ -28,6 +29,7 @@ const MISSING_LIST_NAME: &str = "MISSING FILES.txt";
 /// One file to put in a zip.
 #[derive(Clone, Debug)]
 pub struct ZipEntry {
+    pub media_id: i32,
     pub filepath: String,
     /// Name inside the zip (made unique and safe when written).
     pub name: String,
@@ -230,6 +232,7 @@ impl ZipService {
                 (
                     r.id,
                     ZipEntry {
+                        media_id: r.id,
                         filepath: r.filepath,
                         name: r.original_filename.unwrap_or(r.filename),
                         modified: r.taken_at_local.or(r.created_at.map(|t| t.naive_utc())),
@@ -253,7 +256,7 @@ impl ZipService {
             };
             if let Err(e) = Self::write_zip(pipe, &entries) {
                 // Usually the client went away; the response is cut short.
-                tracing::debug!("Zip download stopped: {e}");
+                tracing::debug!("Zip download stopped: {}", cause::of(&e.into()));
             }
         });
 
@@ -287,7 +290,11 @@ impl ZipService {
             let mut file = match File::open(&entry.filepath) {
                 Ok(file) => file,
                 Err(e) => {
-                    tracing::warn!("Zip: can't read {}: {e}", entry.filepath);
+                    tracing::warn!(
+                        "Zip: can't read media {}: {}",
+                        entry.media_id,
+                        cause::of(&e.into())
+                    );
                     missing.push(name);
                     continue;
                 }
@@ -432,12 +439,14 @@ mod tests {
         let out = dir.join("out.zip");
         let entries = [
             ZipEntry {
+                media_id: 1,
                 filepath: big.to_string_lossy().into(),
                 name: "big.mov".into(),
                 modified: None,
                 size: Some(size as i64),
             },
             ZipEntry {
+                media_id: 2,
                 filepath: small.to_string_lossy().into(),
                 name: "small.jpg".into(),
                 modified: None,

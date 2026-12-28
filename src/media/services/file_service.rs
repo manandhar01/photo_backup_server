@@ -18,8 +18,8 @@ pub struct FileService {}
 
 impl FileService {
     pub fn generate_file_hash(path: impl AsRef<Path>) -> Result<String, AppError> {
-        let file = File::open(path)
-            .map_err(|_| AppError::InternalServerError("Failed to open file".into()))?;
+        let file =
+            File::open(path).map_err(|_| AppError::InternalServerError("Failed to open file"))?;
 
         let mut bufreader = BufReader::new(file);
         let mut hasher = Sha256::new();
@@ -28,7 +28,7 @@ impl FileService {
         loop {
             let bytes_read = bufreader
                 .read(&mut buffer)
-                .map_err(|_| AppError::InternalServerError("Failed to generate hash".into()))?;
+                .map_err(|_| AppError::InternalServerError("Failed to generate hash"))?;
 
             if bytes_read == 0 {
                 break;
@@ -92,7 +92,7 @@ impl FileService {
         let stem = Path::new(filename)
             .file_stem()
             .and_then(|s| s.to_str())
-            .ok_or_else(|| AppError::InternalServerError("Invalid filename".into()))?;
+            .ok_or(AppError::InternalServerError("Invalid filename"))?;
 
         Ok(UserService::user_dir(upload_dir, user)
             .join("thumbnails")
@@ -110,7 +110,7 @@ impl FileService {
         let stem = Path::new(filename)
             .file_stem()
             .and_then(|s| s.to_str())
-            .ok_or_else(|| AppError::InternalServerError("Invalid filename".into()))?;
+            .ok_or(AppError::InternalServerError("Invalid filename"))?;
 
         // Each rotation has its own preview, so turning a photo never
         // serves a stale one.
@@ -133,7 +133,7 @@ impl FileService {
         let stem = Path::new(filename)
             .file_stem()
             .and_then(|s| s.to_str())
-            .ok_or_else(|| AppError::InternalServerError("Invalid filename".into()))?;
+            .ok_or(AppError::InternalServerError("Invalid filename"))?;
 
         Ok(UserService::user_dir(upload_dir, user)
             .join("previews")

@@ -88,7 +88,10 @@ impl SimilarService {
             .ok()
             .flatten();
         if let Err(e) = Self::record(pool, media_id, hash).await {
-            tracing::warn!("Couldn't store the photo hash of {media_id}: {e}");
+            tracing::warn!(
+                "Couldn't store the photo hash of media {media_id}: {}",
+                mainstay::cause::of_database(&e)
+            );
         }
     }
 
