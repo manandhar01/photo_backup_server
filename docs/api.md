@@ -127,8 +127,8 @@ details, thumbnail, preview, stream and download still work.
 
 **Timeline.** Newest month first. A month's `offset` is the position of its first item in
 `/media/list` with the same filters. Capture dates count as recorded; upload times are shown in `tz`,
-a zone name such as `"Asia/Kathmandu"` (default UTC). Items without any date form a month with `null`
-year and month.
+a zone name such as `"Asia/Kathmandu"` (default UTC). The old names browsers send, such as
+`"Asia/Katmandu"`, work too. Items without any date form a month with `null` year and month.
 
 **Similar photos** are compared by their thumbnails. A `max_distance` around 4 finds re-saved or resized
 copies, around 10 also burst shots. Each group names the photo to keep: the most pixels, then the

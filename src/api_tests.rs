@@ -18,6 +18,7 @@ use tower::ServiceExt;
 use crate::app::{AppState, build_router};
 use crate::backup::services::{BackupConfig, PgAddress};
 use crate::config::TokenSettings;
+use crate::media::services::RENAMED_ZONES;
 use mainstay::secret::Secret;
 
 struct TestApp {
@@ -3351,6 +3352,22 @@ async fn timeline_lists_months_with_list_offsets(pool: PgPool) {
         .await,
         vec![(2024, 3, 2, 0), (2024, 2, 1, 2), (2023, 12, 1, 3)]
     );
+
+    // Browsers still send old names, which PostgreSQL on Debian doesn't know.
+    assert_eq!(
+        timeline(
+            "/media/timeline".into(),
+            alice.clone(),
+            json!({ "tz": "Asia/Katmandu" })
+        )
+        .await,
+        vec![(2024, 3, 2, 0), (2024, 2, 1, 2), (2023, 12, 1, 3)]
+    );
+    for (old, new) in RENAMED_ZONES {
+        for tz in [old, new] {
+            timeline("/media/timeline".into(), alice.clone(), json!({ "tz": tz })).await;
+        }
+    }
 
     // Upload order: p2, p1, p3, p4.
     assert_eq!(

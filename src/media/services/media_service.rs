@@ -15,6 +15,29 @@ use crate::media::{
 };
 use crate::user::models::UserModel;
 
+/// Old zone names that browsers still send, and today's. Debian keeps the old ones in a package of
+/// its own (tzdata-legacy), so PostgreSQL may not know them.
+pub const RENAMED_ZONES: &[(&str, &str)] = &[
+    ("Africa/Asmera", "Africa/Nairobi"),
+    ("America/Buenos_Aires", "America/Argentina/Buenos_Aires"),
+    ("America/Catamarca", "America/Argentina/Catamarca"),
+    ("America/Cordoba", "America/Argentina/Cordoba"),
+    ("America/Godthab", "America/Nuuk"),
+    ("America/Indianapolis", "America/Indiana/Indianapolis"),
+    ("America/Jujuy", "America/Argentina/Jujuy"),
+    ("America/Louisville", "America/Kentucky/Louisville"),
+    ("America/Mendoza", "America/Argentina/Mendoza"),
+    ("Asia/Calcutta", "Asia/Kolkata"),
+    ("Asia/Katmandu", "Asia/Kathmandu"),
+    ("Asia/Rangoon", "Asia/Yangon"),
+    ("Asia/Saigon", "Asia/Ho_Chi_Minh"),
+    ("Atlantic/Faeroe", "Atlantic/Faroe"),
+    ("Europe/Kiev", "Europe/Kyiv"),
+    ("Pacific/Enderbury", "Pacific/Kanton"),
+    ("Pacific/Ponape", "Pacific/Guadalcanal"),
+    ("Pacific/Truk", "Pacific/Port_Moresby"),
+];
+
 const DEFAULT_PAGE_SIZE: i64 = 20;
 const MAX_PAGE_SIZE: i64 = 100;
 const MAX_QUERY_CHARS: usize = 100;
@@ -286,18 +309,22 @@ impl MediaService {
             payload.screenshots,
         )?;
 
+        let renamed = RENAMED_ZONES.iter().find(|(old, _)| *old == tz);
+        // The name as sent if PostgreSQL knows it, otherwise today's.
         let known = sqlx::query_scalar!(
-            r#"select exists(select 1 from pg_timezone_names where name = $1) as "known!""#,
-            tz
+            r#"select name as "name!" from pg_timezone_names
+               where name in ($1, $2) order by name = $1 desc limit 1"#,
+            tz,
+            renamed.map(|(_, new)| *new)
         )
-        .fetch_one(pool)
+        .fetch_optional(pool)
         .await?;
-        if !known {
+        let Some(tz) = known else {
             return Err(AppError::BadRequest(format!(
                 "Unknown time zone: {}",
                 tz.chars().take(64).collect::<String>()
             )));
-        }
+        };
 
         // The window's order must stay identical to media_list's.
         let rows = sqlx::query!(
@@ -339,7 +366,7 @@ impl MediaService {
             payload.sort.as_str(),
             filter.favorites,
             album_id,
-            tz,
+            &tz,
             filter.media_type,
             &filter.patterns,
             filter.south(),
