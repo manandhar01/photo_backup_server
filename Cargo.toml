@@ -23,7 +23,7 @@ imageinfo = "0.7.27"
 infer = "0.22.0"
 jsonwebtoken = { version = "12.0.0", default-features = false, features = ["rust_crypto"] }
 kamadak-exif = "0.6.1"
-mainstay = { git = "https://github.com/manandhar01/mainstay", tag = "v0.2.1", features = ["bcrypt", "db", "server"] }
+mainstay = { git = "https://github.com/manandhar01/mainstay", tag = "v0.2.2", features = ["bcrypt", "db", "server"] }
 rand = "0.10.4"
 serde = { version = "1.0.219", features = ["derive"] }
 serde_json = "1.0.140"
