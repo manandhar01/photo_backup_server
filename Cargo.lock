@@ -1733,8 +1733,8 @@ dependencies = [
 
 [[package]]
 name = "mainstay"
-version = "0.2.2"
-source = "git+https://github.com/manandhar01/mainstay?tag=v0.2.2#5dd48cb3a0f3a44cd90a3809e1fd30ee4e094d38"
+version = "0.2.3"
+source = "git+https://github.com/manandhar01/mainstay?tag=v0.2.3#d7b1f1523d27db80e5885cb1e125b9d7354cf135"
 dependencies = [
  "anyhow",
  "argon2",

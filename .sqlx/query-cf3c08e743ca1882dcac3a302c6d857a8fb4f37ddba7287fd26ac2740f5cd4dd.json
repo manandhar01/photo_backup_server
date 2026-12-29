@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "update users set password = $3, updated_at = now() where id = $1 and password = $2",
+  "query": "update sys_users set password_hash = $3, updated_at = now() where id = $1 and password_hash = $2",
   "describe": {
     "columns": [],
     "parameters": {
@@ -12,5 +12,5 @@
     },
     "nullable": []
   },
-  "hash": "e58e5cc4802c5c4555d8982b9b841852acf44a67671d9c2e89283149b9279990"
+  "hash": "cf3c08e743ca1882dcac3a302c6d857a8fb4f37ddba7287fd26ac2740f5cd4dd"
 }

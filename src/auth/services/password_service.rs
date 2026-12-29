@@ -30,7 +30,7 @@ impl PasswordService {
         user: Option<&UserModel>,
         password: &str,
     ) -> Result<bool, AppError> {
-        let stored = user.and_then(|u| u.password.as_deref());
+        let stored = user.and_then(|u| u.password_hash.as_deref());
         let verdict = Self::verdict(password, stored).await?;
 
         // Old bcrypt hashes take much longer to check than new Argon2 ones. While any are left,

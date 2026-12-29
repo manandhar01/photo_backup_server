@@ -306,7 +306,7 @@ impl TrashService {
         let user_ids: Vec<i32> = deleted.iter().map(|m| m.user_id).collect();
         let users: HashMap<i32, UserModel> = sqlx::query_as!(
             UserModel,
-            r#"select * from users where id = any($1)"#,
+            r#"select * from sys_users where id = any($1)"#,
             &user_ids
         )
         .fetch_all(&state.db)

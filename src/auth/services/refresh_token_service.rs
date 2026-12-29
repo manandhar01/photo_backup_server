@@ -42,7 +42,7 @@ impl RefreshTokenService {
         let sign_in = sign_in_id(current);
 
         let ended = sqlx::query_scalar!(
-            r#"select exists(select 1 from refresh_tokens where token_hash = any($1)) as "ended!""#,
+            r#"select exists(select 1 from ended_tokens where token_hash = any($1)) as "ended!""#,
             &[hash.clone(), sign_in_hash(&sign_in)]
         )
         .fetch_one(pool)
@@ -102,7 +102,7 @@ impl RefreshTokenService {
         expires_at: DateTime<Utc>,
     ) -> Result<(), AppError> {
         sqlx::query!(
-            r#"insert into refresh_tokens (user_id, token_hash, expires_at) values ($1, $2, $3)
+            r#"insert into ended_tokens (user_id, token_hash, expires_at) values ($1, $2, $3)
                on conflict (token_hash) do nothing"#,
             user_id,
             hash,
@@ -117,11 +117,10 @@ impl RefreshTokenService {
     /// Deletes the rows of tokens that have expired, and so are refused anyway. A day late, to
     /// be clear of small differences between clocks.
     pub async fn delete_expired(pool: &PgPool) -> Result<u64, sqlx::Error> {
-        let result = sqlx::query!(
-            r#"delete from refresh_tokens where expires_at < now() - interval '1 day'"#
-        )
-        .execute(pool)
-        .await?;
+        let result =
+            sqlx::query!(r#"delete from ended_tokens where expires_at < now() - interval '1 day'"#)
+                .execute(pool)
+                .await?;
         Ok(result.rows_affected())
     }
 }

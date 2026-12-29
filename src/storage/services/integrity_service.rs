@@ -279,7 +279,7 @@ impl IntegrityService {
             }
         }
 
-        let users = sqlx::query!(r#"select id, uuid from users"#)
+        let users = sqlx::query!(r#"select id, uuid from sys_users"#)
             .fetch_all(pool)
             .await?;
 

@@ -212,7 +212,7 @@ impl FolderService {
         }
         let photos = sqlx::query!(
             r#"select u.uuid, m.filename from media m
-               join users u on u.id = m.user_id
+               join sys_users u on u.id = m.user_id
                where m.deleted_at is null
                order by m.id desc"#
         )

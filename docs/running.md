@@ -303,7 +303,7 @@ backup first if you may want to go back.
 
 If the server says that some accounts' emails differ only in letter case, give all but one of them
 another email (`update users set email = '...' where id = ...`), then start it again. It changes
-nothing until then.
+nothing until then. At that point the table still has its old name, `users`.
 
 ## Stopping
 

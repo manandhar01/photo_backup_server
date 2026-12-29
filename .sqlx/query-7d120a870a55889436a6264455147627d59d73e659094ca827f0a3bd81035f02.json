@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "select * from users where lower(email) = lower($1) and deleted_at is null",
+  "query": "select * from sys_users",
   "describe": {
     "columns": [
       {
@@ -9,7 +9,7 @@
         "type_info": "Int4",
         "origin": {
           "Table": {
-            "table": "users",
+            "table": "sys_users",
             "name": "id"
           }
         }
@@ -20,7 +20,7 @@
         "type_info": "Uuid",
         "origin": {
           "Table": {
-            "table": "users",
+            "table": "sys_users",
             "name": "uuid"
           }
         }
@@ -31,7 +31,7 @@
         "type_info": "Varchar",
         "origin": {
           "Table": {
-            "table": "users",
+            "table": "sys_users",
             "name": "email"
           }
         }
@@ -42,19 +42,19 @@
         "type_info": "Varchar",
         "origin": {
           "Table": {
-            "table": "users",
+            "table": "sys_users",
             "name": "username"
           }
         }
       },
       {
         "ordinal": 4,
-        "name": "password",
+        "name": "password_hash",
         "type_info": "Varchar",
         "origin": {
           "Table": {
-            "table": "users",
-            "name": "password"
+            "table": "sys_users",
+            "name": "password_hash"
           }
         }
       },
@@ -64,7 +64,7 @@
         "type_info": "Timestamptz",
         "origin": {
           "Table": {
-            "table": "users",
+            "table": "sys_users",
             "name": "created_at"
           }
         }
@@ -75,7 +75,7 @@
         "type_info": "Timestamptz",
         "origin": {
           "Table": {
-            "table": "users",
+            "table": "sys_users",
             "name": "updated_at"
           }
         }
@@ -86,7 +86,7 @@
         "type_info": "Timestamptz",
         "origin": {
           "Table": {
-            "table": "users",
+            "table": "sys_users",
             "name": "deleted_at"
           }
         }
@@ -97,7 +97,7 @@
         "type_info": "Int4",
         "origin": {
           "Table": {
-            "table": "users",
+            "table": "sys_users",
             "name": "created_by"
           }
         }
@@ -108,16 +108,14 @@
         "type_info": "Int4",
         "origin": {
           "Table": {
-            "table": "users",
+            "table": "sys_users",
             "name": "updated_by"
           }
         }
       }
     ],
     "parameters": {
-      "Left": [
-        "Text"
-      ]
+      "Left": []
     },
     "nullable": [
       false,
@@ -132,5 +130,5 @@
       true
     ]
   },
-  "hash": "e8526ac49fde74415898466318d921cac3a68a362d6f193b55b7e9bc0ae3f1f9"
+  "hash": "7d120a870a55889436a6264455147627d59d73e659094ca827f0a3bd81035f02"
 }
