@@ -141,7 +141,7 @@ impl ThumbnailService {
     /// thumbnails are skipped: they get one (and a size) on first request.
     /// Returns how many were filled in.
     pub async fn backfill_sizes(pool: &sqlx::PgPool, upload_dir: &Path) -> Result<usize, AppError> {
-        let users = sqlx::query_as!(UserModel, r#"select * from users"#)
+        let users = sqlx::query_as!(UserModel, r#"select * from sys_users"#)
             .fetch_all(pool)
             .await?;
         let pending = sqlx::query!(
@@ -198,7 +198,7 @@ impl ThumbnailService {
         pool: &sqlx::PgPool,
         upload_dir: &Path,
     ) -> Result<usize, AppError> {
-        let users = sqlx::query_as!(UserModel, r#"select * from users"#)
+        let users = sqlx::query_as!(UserModel, r#"select * from sys_users"#)
             .fetch_all(pool)
             .await?;
         let media = sqlx::query_as!(

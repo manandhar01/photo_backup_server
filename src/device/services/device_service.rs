@@ -108,11 +108,11 @@ impl DeviceService {
             r#"select u.id, u.username, u.email,
                       count(m.id) as "library_count!",
                       max(m.created_at) as last_upload_at
-               from users u
+               from sys_users u
                left join media m on m.user_id = u.id
                     and m.deleted_at is null and m.trashed_at is null
                -- Built-in system accounts have no password: not people.
-               where u.deleted_at is null and u.password is not null
+               where u.deleted_at is null and u.password_hash is not null
                group by u.id
                order by lower(u.username)"#
         )

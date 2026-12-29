@@ -232,7 +232,7 @@ impl PlaybackService {
             let disk = FolderService::check(pool, Folder::Uploads, upload_dir).await?;
             let user = sqlx::query_as!(
                 UserModel,
-                r#"select * from users where id = $1"#,
+                r#"select * from sys_users where id = $1"#,
                 media.user_id
             )
             .fetch_one(pool)

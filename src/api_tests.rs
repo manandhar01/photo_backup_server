@@ -166,9 +166,9 @@ impl TestApp {
     async fn admin(&self) -> String {
         let _ = self.register("admin-to-be", "correct horse").await;
         sqlx::query(
-            "update users set email = 'admin@example.com', username = 'admin'
+            "update sys_users set email = 'admin@example.com', username = 'admin'
              where username = 'admin-to-be'
-               and not exists (select 1 from users where username = 'admin')",
+               and not exists (select 1 from sys_users where username = 'admin')",
         )
         .execute(&self.state.db)
         .await
@@ -483,7 +483,13 @@ async fn accounts_differing_only_in_case_stop_the_migration(pool: PgPool) {
     .execute(&pool)
     .await
     .unwrap();
-    let (a, b) = (id_of(&pool, "a").await, id_of(&pool, "b").await);
+    let [a, b] = ["a", "b"].map(|name| {
+        sqlx::query_scalar::<_, i32>("select id from users where username = $1").bind(name)
+    });
+    let (a, b) = (
+        a.fetch_one(&pool).await.unwrap(),
+        b.fetch_one(&pool).await.unwrap(),
+    );
     let users = count(&pool, "users").await;
 
     let error = crate::app::migrate(&pool).await.unwrap_err().to_string();
@@ -621,7 +627,7 @@ fn old_refresh_token(user_id: i32, exp: i64) -> String {
 }
 
 async fn id_of(pool: &PgPool, username: &str) -> i32 {
-    sqlx::query_scalar("select id from users where username = $1")
+    sqlx::query_scalar("select id from sys_users where username = $1")
         .bind(username)
         .fetch_one(pool)
         .await
@@ -681,11 +687,13 @@ async fn used_tokens_are_hashed_and_stay_refused(pool: PgPool) {
     // Before the migration that hashes them.
     let migrator = sqlx::migrate!();
     migrator.run_to(20261214090000, &pool).await.unwrap();
-    sqlx::query("insert into users (email, username, password) values ('a@example.com', 'a', '')")
-        .execute(&pool)
-        .await
-        .unwrap();
-    let user = id_of(&pool, "a").await;
+    let user: i32 = sqlx::query_scalar(
+        "insert into users (email, username, password) values ('a@example.com', 'a', '')
+         returning id",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
     let now = chrono::Utc::now().timestamp();
     let (used, unused) = (
         old_refresh_token(user, now + 1000),
@@ -706,24 +714,88 @@ async fn used_tokens_are_hashed_and_stay_refused(pool: PgPool) {
     assert!(app.is_refused(&used).await);
     let new = app.next_token(&unused).await;
     app.next_token(&new).await;
-    let stored: String =
-        sqlx::query_scalar("select string_agg(t::text, ' ') from refresh_tokens t")
-            .fetch_one(&pool)
-            .await
-            .unwrap();
+    let stored: String = sqlx::query_scalar("select string_agg(t::text, ' ') from ended_tokens t")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
     assert!(stored.contains(&sha256_hex(used.as_bytes())), "{stored}");
     for token in [&used, &unused, &new] {
         assert!(!stored.contains(token.as_str()), "{stored}");
     }
 
     // The clean-up removes only what has expired.
-    let before = count(&pool, "refresh_tokens").await;
+    let before = count(&pool, "ended_tokens").await;
     let removed = crate::auth::services::RefreshTokenService::delete_expired(&pool)
         .await
         .unwrap();
     assert_eq!(removed, 1);
-    assert_eq!(count(&pool, "refresh_tokens").await, before - 1);
+    assert_eq!(count(&pool, "ended_tokens").await, before - 1);
     assert!(app.is_refused(&used).await);
+}
+
+/// The tables `users` and `refresh_tokens` got other names.
+#[sqlx::test(migrations = false)]
+async fn the_new_table_names_keep_every_account_signed_in(pool: PgPool) {
+    const BEFORE: i64 = 20261229090000;
+    let migrator = sqlx::migrate!();
+    migrator.run_to(BEFORE, &pool).await.unwrap();
+    let password = crate::auth::services::PasswordService::hash("correct horse")
+        .await
+        .unwrap();
+    let alice: i32 = sqlx::query_scalar(
+        "insert into users (email, username, password) values ('alice@example.com', 'alice', $1)
+         returning id",
+    )
+    .bind(&password)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "insert into devices (user_id, device_key, name, platform) values ($1, 'k', 'Phone', 'ios')",
+    )
+    .bind(alice)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let exp = chrono::Utc::now().timestamp() + 1000;
+    let (ended, unused) = (
+        old_refresh_token(alice, exp),
+        old_refresh_token(alice, exp + 1),
+    );
+    sqlx::query("insert into refresh_tokens (user_id, token_hash, expires_at) values ($1, $2, now() + interval '1 hour')")
+        .bind(alice)
+        .bind(sha256_hex(ended.as_bytes()))
+        .execute(&pool)
+        .await
+        .unwrap();
+    let users = count(&pool, "users").await;
+
+    migrator.run(&pool).await.unwrap();
+    assert_eq!(count(&pool, "sys_users").await, users);
+    assert_eq!(count(&pool, "ended_tokens").await, 1);
+    let app = test_app(pool.clone());
+    let res = app.try_login("alice@example.com", "correct horse").await;
+    assert_eq!(res.status, StatusCode::OK);
+    app.next_token(&unused).await;
+    assert!(app.is_refused(&ended).await);
+    let owner: i32 = sqlx::query_scalar(
+        "select u.id from devices d join sys_users u on u.id = d.user_id where d.device_key = 'k'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(owner, alice);
+
+    // And back.
+    migrator.undo(&pool, BEFORE).await.unwrap();
+    assert_eq!(count(&pool, "users").await, users);
+    assert_eq!(count(&pool, "refresh_tokens").await, 1);
+    let stored: String = sqlx::query_scalar("select password from users where id = $1")
+        .bind(alice)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(stored, password);
 }
 
 #[sqlx::test(migrations = "./migrations")]
@@ -6229,7 +6301,7 @@ impl LateCommit {
         mend_inserts(pool, "media").await;
         let file = stored_media_files(app.upload_dir.path()).remove(0);
         let hash = FileService::generate_file_hash(&file).unwrap();
-        let user_id = sqlx::query_scalar("select id from users where username = 'alice'")
+        let user_id = sqlx::query_scalar("select id from sys_users where username = 'alice'")
             .fetch_one(pool)
             .await
             .unwrap();
@@ -6597,7 +6669,7 @@ async fn uploads_that_wait_for_earlier_tries_leave_connections_for_others(pool: 
         .unwrap();
     let app = test_app(few);
     let (alice, _) = app.user("alice").await;
-    let user_id: i32 = sqlx::query_scalar("select id from users where username = 'alice'")
+    let user_id: i32 = sqlx::query_scalar("select id from sys_users where username = 'alice'")
         .fetch_one(&pool)
         .await
         .unwrap();
@@ -6813,7 +6885,7 @@ async fn signing_in_correctly_is_not_limited(pool: PgPool) {
 const BCRYPT_CORRECT_HORSE: &str = "$2b$12$uJJdLq8oaEzUD7tWlOOMKuMnM6lVEdxo58831uW11id/7EHlgutb6";
 
 async fn stored_password(pool: &PgPool, username: &str) -> String {
-    sqlx::query_scalar("select password from users where username = $1")
+    sqlx::query_scalar("select password_hash from sys_users where username = $1")
         .bind(username)
         .fetch_one(pool)
         .await
@@ -6829,7 +6901,7 @@ async fn old_passwords_work_and_are_stored_anew(pool: PgPool) {
             .await
             .starts_with("$argon2id$")
     );
-    sqlx::query("update users set password = $1 where username = 'alice'")
+    sqlx::query("update sys_users set password_hash = $1 where username = 'alice'")
         .bind(BCRYPT_CORRECT_HORSE)
         .execute(&pool)
         .await
@@ -6855,7 +6927,7 @@ async fn the_time_taken_does_not_tell_who_has_an_account(pool: PgPool) {
     let app = test_app(pool.clone());
     app.user("new").await;
     app.user("old").await;
-    sqlx::query("update users set password = $1 where username = 'old'")
+    sqlx::query("update sys_users set password_hash = $1 where username = 'old'")
         .bind(BCRYPT_CORRECT_HORSE)
         .execute(&pool)
         .await
@@ -6946,7 +7018,7 @@ async fn registration_is_closed_after_the_first_account(pool: PgPool) {
     let res = app.register_as("First@example.com", "first").await;
     assert_eq!(res.status, StatusCode::OK, "{:?}", res.json());
 
-    let users = count(&pool, "users").await;
+    let users = count(&pool, "sys_users").await;
     // The last one is taken: the answer doesn't tell.
     for email in [
         "second@example.com",
@@ -6959,11 +7031,11 @@ async fn registration_is_closed_after_the_first_account(pool: PgPool) {
         assert_eq!(body["status"], 403);
         assert_eq!(body["message"], "Registration is closed on this server");
     }
-    assert_eq!(count(&pool, "users").await, users);
+    assert_eq!(count(&pool, "sys_users").await, users);
     assert_eq!(app.login_status("first@example.com").await, StatusCode::OK);
 
     // Deleting that account doesn't open it again.
-    sqlx::query("update users set deleted_at = now() where username = 'first'")
+    sqlx::query("update sys_users set deleted_at = now() where username = 'first'")
         .execute(&pool)
         .await
         .unwrap();

@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "select id, uuid from users",
+  "query": "select id, uuid from sys_users",
   "describe": {
     "columns": [
       {
@@ -9,7 +9,7 @@
         "type_info": "Int4",
         "origin": {
           "Table": {
-            "table": "users",
+            "table": "sys_users",
             "name": "id"
           }
         }
@@ -20,7 +20,7 @@
         "type_info": "Uuid",
         "origin": {
           "Table": {
-            "table": "users",
+            "table": "sys_users",
             "name": "uuid"
           }
         }
@@ -34,5 +34,5 @@
       false
     ]
   },
-  "hash": "15b0c168d067eeb9b5379545848ce99e5b885060e8624c9460b2815931e3d963"
+  "hash": "c8aa2aa589da5a4321313c97142406672a99c589a23679063996195feb267306"
 }

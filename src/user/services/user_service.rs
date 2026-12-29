@@ -19,7 +19,7 @@ impl UserService {
             .execute(&mut **tx)
             .await?;
         sqlx::query_scalar!(
-            r#"select exists(select 1 from users where password is not null) as "any!""#
+            r#"select exists(select 1 from sys_users where password_hash is not null) as "any!""#
         )
         .fetch_one(&mut **tx)
         .await
@@ -36,7 +36,7 @@ impl UserService {
 
         let user = sqlx::query_as!(
             UserModel,
-            r#"insert into users (email, username, password, created_at, updated_at, created_by, updated_by) values ($1, $2, $3, $4, $4, $5, $5) returning *"#,
+            r#"insert into sys_users (email, username, password_hash, created_at, updated_at, created_by, updated_by) values ($1, $2, $3, $4, $4, $5, $5) returning *"#,
             email,
             username,
             password,
@@ -53,7 +53,7 @@ impl UserService {
     pub async fn find_user_by_email(pool: &PgPool, email: &str) -> sqlx::Result<Option<UserModel>> {
         sqlx::query_as!(
             UserModel,
-            r#"select * from users where lower(email) = lower($1) and deleted_at is null"#,
+            r#"select * from sys_users where lower(email) = lower($1) and deleted_at is null"#,
             email
         )
         .fetch_optional(pool)
@@ -63,7 +63,7 @@ impl UserService {
     pub async fn find_user_by_id(pool: &PgPool, user_id: i32) -> sqlx::Result<Option<UserModel>> {
         sqlx::query_as!(
             UserModel,
-            r#"select * from users where id = $1 and deleted_at is null"#,
+            r#"select * from sys_users where id = $1 and deleted_at is null"#,
             user_id
         )
         .fetch_optional(pool)
@@ -74,7 +74,7 @@ impl UserService {
     pub async fn any_bcrypt_password(pool: &PgPool) -> sqlx::Result<bool> {
         sqlx::query_scalar!(
             r#"select exists(
-                   select 1 from users where deleted_at is null and password like '$2%'
+                   select 1 from sys_users where deleted_at is null and password_hash like '$2%'
                ) as "any!""#
         )
         .fetch_one(pool)
@@ -89,7 +89,7 @@ impl UserService {
         new: &str,
     ) -> sqlx::Result<bool> {
         let result = sqlx::query!(
-            r#"update users set password = $3, updated_at = now() where id = $1 and password = $2"#,
+            r#"update sys_users set password_hash = $3, updated_at = now() where id = $1 and password_hash = $2"#,
             user_id,
             old,
             new
@@ -101,9 +101,13 @@ impl UserService {
 
     /// Whose upload folder `uuid` names, deleted accounts included.
     pub async fn find_owner(pool: &PgPool, uuid: uuid::Uuid) -> sqlx::Result<Option<UserModel>> {
-        sqlx::query_as!(UserModel, r#"select * from users where uuid = $1"#, uuid)
-            .fetch_optional(pool)
-            .await
+        sqlx::query_as!(
+            UserModel,
+            r#"select * from sys_users where uuid = $1"#,
+            uuid
+        )
+        .fetch_optional(pool)
+        .await
     }
 
     pub async fn delete_user(pool: &PgPool, user_id: i32) -> sqlx::Result<Option<UserModel>> {
@@ -112,7 +116,7 @@ impl UserService {
 
         sqlx::query_as!(
             UserModel,
-            r#"update users set deleted_at = $1, updated_at = $1, updated_by = $2 where id = $3 and deleted_at is null returning *"#,
+            r#"update sys_users set deleted_at = $1, updated_at = $1, updated_by = $2 where id = $3 and deleted_at is null returning *"#,
             now,
             actor_id,
             user_id

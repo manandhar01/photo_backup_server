@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "select exists(select 1 from users where password is not null) as \"any!\"",
+  "query": "select exists(\n                   select 1 from sys_users where deleted_at is null and password_hash like '$2%'\n               ) as \"any!\"",
   "describe": {
     "columns": [
       {
@@ -17,5 +17,5 @@
       null
     ]
   },
-  "hash": "fbc09a962ed7b86570fbc345cf27cfab73cc0f2366754e6b48a1983cd6941e90"
+  "hash": "174d0aec9b73b1e1fbccbd2a000c4edb1e94e27b7c2b425e84dd75c0e661acff"
 }

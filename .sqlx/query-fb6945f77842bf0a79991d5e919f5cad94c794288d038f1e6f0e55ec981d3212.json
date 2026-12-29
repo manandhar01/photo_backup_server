@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "select u.uuid, m.filename from media m\n               join users u on u.id = m.user_id\n               where m.deleted_at is null\n               order by m.id desc",
+  "query": "select u.uuid, m.filename from media m\n               join sys_users u on u.id = m.user_id\n               where m.deleted_at is null\n               order by m.id desc",
   "describe": {
     "columns": [
       {
@@ -9,7 +9,7 @@
         "type_info": "Uuid",
         "origin": {
           "Table": {
-            "table": "users",
+            "table": "sys_users",
             "name": "uuid"
           }
         }
@@ -34,5 +34,5 @@
       false
     ]
   },
-  "hash": "49b83106bd41a46522f55f9f48156b650f17e6477c92d10be6144c4145366a4f"
+  "hash": "fb6945f77842bf0a79991d5e919f5cad94c794288d038f1e6f0e55ec981d3212"
 }

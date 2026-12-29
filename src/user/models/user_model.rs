@@ -10,7 +10,7 @@ pub struct UserModel {
 
     pub email: String,
     pub username: String,
-    pub password: Option<String>,
+    pub password_hash: Option<String>,
 
     pub created_at: Option<DateTime<Utc>>,
     pub updated_at: Option<DateTime<Utc>>,
@@ -26,7 +26,7 @@ impl Clone for UserModel {
             uuid: self.uuid,
             email: self.email.clone(),
             username: self.username.clone(),
-            password: self.password.clone(),
+            password_hash: self.password_hash.clone(),
             created_at: self.created_at,
             updated_at: self.updated_at,
             deleted_at: self.deleted_at,

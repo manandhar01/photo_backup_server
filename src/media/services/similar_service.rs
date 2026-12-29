@@ -100,7 +100,7 @@ impl SimilarService {
     ///
     /// Returns how many photos were checked.
     pub async fn backfill(pool: &sqlx::PgPool, upload_dir: &Path) -> Result<usize, AppError> {
-        let users = sqlx::query_as!(UserModel, r#"select * from users"#)
+        let users = sqlx::query_as!(UserModel, r#"select * from sys_users"#)
             .fetch_all(pool)
             .await?;
         let pending = sqlx::query_as!(

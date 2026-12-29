@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "select exists(select 1 from refresh_tokens where token_hash = any($1)) as \"ended!\"",
+  "query": "select exists(select 1 from ended_tokens where token_hash = any($1)) as \"ended!\"",
   "describe": {
     "columns": [
       {
@@ -19,5 +19,5 @@
       null
     ]
   },
-  "hash": "e32e0fd9fdde13e5c95350a1600ff5f41eec73d3b0183a968a4c5b7c1816be88"
+  "hash": "ecf5ff70da7c8b56bdbd1dbaa858e8f8137317b5d1afcffbc244a8e92d316f64"
 }

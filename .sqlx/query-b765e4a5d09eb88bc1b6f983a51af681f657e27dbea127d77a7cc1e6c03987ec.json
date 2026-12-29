@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "update users set deleted_at = $1, updated_at = $1, updated_by = $2 where id = $3 and deleted_at is null returning *",
+  "query": "select * from sys_users where id = any($1)",
   "describe": {
     "columns": [
       {
@@ -9,7 +9,7 @@
         "type_info": "Int4",
         "origin": {
           "Table": {
-            "table": "users",
+            "table": "sys_users",
             "name": "id"
           }
         }
@@ -20,7 +20,7 @@
         "type_info": "Uuid",
         "origin": {
           "Table": {
-            "table": "users",
+            "table": "sys_users",
             "name": "uuid"
           }
         }
@@ -31,7 +31,7 @@
         "type_info": "Varchar",
         "origin": {
           "Table": {
-            "table": "users",
+            "table": "sys_users",
             "name": "email"
           }
         }
@@ -42,19 +42,19 @@
         "type_info": "Varchar",
         "origin": {
           "Table": {
-            "table": "users",
+            "table": "sys_users",
             "name": "username"
           }
         }
       },
       {
         "ordinal": 4,
-        "name": "password",
+        "name": "password_hash",
         "type_info": "Varchar",
         "origin": {
           "Table": {
-            "table": "users",
-            "name": "password"
+            "table": "sys_users",
+            "name": "password_hash"
           }
         }
       },
@@ -64,7 +64,7 @@
         "type_info": "Timestamptz",
         "origin": {
           "Table": {
-            "table": "users",
+            "table": "sys_users",
             "name": "created_at"
           }
         }
@@ -75,7 +75,7 @@
         "type_info": "Timestamptz",
         "origin": {
           "Table": {
-            "table": "users",
+            "table": "sys_users",
             "name": "updated_at"
           }
         }
@@ -86,7 +86,7 @@
         "type_info": "Timestamptz",
         "origin": {
           "Table": {
-            "table": "users",
+            "table": "sys_users",
             "name": "deleted_at"
           }
         }
@@ -97,7 +97,7 @@
         "type_info": "Int4",
         "origin": {
           "Table": {
-            "table": "users",
+            "table": "sys_users",
             "name": "created_by"
           }
         }
@@ -108,7 +108,7 @@
         "type_info": "Int4",
         "origin": {
           "Table": {
-            "table": "users",
+            "table": "sys_users",
             "name": "updated_by"
           }
         }
@@ -116,9 +116,7 @@
     ],
     "parameters": {
       "Left": [
-        "Timestamptz",
-        "Int4",
-        "Int4"
+        "Int4Array"
       ]
     },
     "nullable": [
@@ -134,5 +132,5 @@
       true
     ]
   },
-  "hash": "f040fa8e2a3243c9f09d5fd46d353af69781b838e8cb5a4488d57dbb0287dc96"
+  "hash": "b765e4a5d09eb88bc1b6f983a51af681f657e27dbea127d77a7cc1e6c03987ec"
 }
