@@ -58,6 +58,8 @@ pub struct Settings {
     pub frontend_origins: Vec<HeaderValue>,
     /// The mail servers; without one, nobody can be sent a code.
     pub mail: MailConfig,
+    /// This server's client id at Google; without one, nobody can sign in with Google.
+    pub google_client_id: Option<String>,
 }
 
 /// The settings as written. Their names are the fields' in capitals.
@@ -85,9 +87,10 @@ struct Written {
     admin_emails: Option<String>,
     trusted_proxies: Option<String>,
     frontend_origin: Option<String>,
+    google_client_id: Option<String>,
 }
 
-const NAMES: [&str; 22] = [
+const NAMES: [&str; 23] = [
     "PORT",
     "DATABASE_URL",
     "JWT_SECRET",
@@ -110,6 +113,7 @@ const NAMES: [&str; 22] = [
     "ADMIN_EMAILS",
     "TRUSTED_PROXIES",
     "FRONTEND_ORIGIN",
+    "GOOGLE_CLIENT_ID",
 ];
 
 /// Used exactly as written. In the others, spaces around the value don't count.
@@ -262,6 +266,12 @@ impl Settings {
                      without a path, separated by commas",
                 )?,
             mail,
+            google_client_id: match s.google_client_id {
+                Some(id) if !is_client_id(&id) => {
+                    return Err(format!("GOOGLE_CLIENT_ID must end in {CLIENT_ID_END}"));
+                }
+                id => id,
+            },
         })
     }
 }
@@ -286,6 +296,16 @@ fn list(written: Option<&str>) -> impl Iterator<Item = &str> {
         .split(',')
         .map(str::trim)
         .filter(|s| !s.is_empty())
+}
+
+const CLIENT_ID_END: &str = ".apps.googleusercontent.com";
+
+/// Something else that Google gives, such as the secret, would otherwise be shown to everybody.
+fn is_client_id(written: &str) -> bool {
+    let name = written.strip_suffix(CLIENT_ID_END);
+    name.is_some_and(|name| {
+        !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+    })
 }
 
 /// An origin the way browsers send it, which is all it is compared with.
@@ -373,6 +393,7 @@ mod tests {
             ("ALLOW_REGISTRATION", "TRUE"),
             ("ADMIN_EMAILS", "Me@Example.com, ,you@example.com"),
             ("TRUSTED_PROXIES", "127.0.0.1, ::1"),
+            ("GOOGLE_CLIENT_ID", "12-ab.apps.googleusercontent.com"),
             ("SMTP_HOST", "smtp.example.com"),
             ("SMTP_USER", "user"),
             ("SMTP_PASS", " with spaces "),
@@ -400,6 +421,7 @@ mod tests {
         assert_eq!(s.mail.main.host.as_deref(), Some("smtp.example.com"));
         assert_eq!(s.mail.main.password.unwrap().expose(), " with spaces ");
         assert_eq!(s.mail.backup.port, 2525);
+        assert!(s.google_client_id.is_some());
         assert_eq!(
             s.frontend_origins,
             ["http://localhost:3000", "https://photos.example.com"]
@@ -451,6 +473,11 @@ mod tests {
             ("FRONTEND_ORIGIN", "*"),
             ("FRONTEND_ORIGIN", "marker.example.com"),
             ("FRONTEND_ORIGIN", "https://photos.example.com/marker"),
+            ("GOOGLE_CLIENT_ID", "marker"),
+            (
+                "GOOGLE_CLIENT_ID",
+                "https://marker.apps.googleusercontent.com",
+            ),
             ("SMTP_HOST", "https://marker.example.com"),
             ("SMTP_PORT", "marker"),
             ("SMTP_BACKUP_HOST", "marker.example.com"),

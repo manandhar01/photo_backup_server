@@ -7,8 +7,8 @@ use std::sync::Arc;
 use crate::app::AppState;
 use crate::auth::{
     handlers::{
-        forgot_password, login, logout, refresh_tokens, register, reset_code, reset_password,
-        verify, ways,
+        forgot_password, google_for_phone, google_sign_in, login, logout, phone_tokens,
+        refresh_tokens, register, reset_code, reset_password, verify, ways,
     },
     middlewares::{auth_middleware, refresh_token_middleware},
 };
@@ -36,7 +36,10 @@ pub fn auth_routes(app_state: Arc<AppState>) -> Router {
         .route("/auth/ways", get(ways))
         .route("/auth/forgot-password", post(forgot_password))
         .route("/auth/reset-code", post(reset_code))
-        .route("/auth/reset-password", post(reset_password));
+        .route("/auth/reset-password", post(reset_password))
+        .route("/auth/google", post(google_sign_in))
+        .route("/auth/google/phone", post(google_for_phone))
+        .route("/auth/google/phone/tokens", post(phone_tokens));
 
     other_routes
         .merge(verify_route)

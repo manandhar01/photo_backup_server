@@ -14,7 +14,8 @@ and a web client.
 - **A library:** timeline, search, map, favourites, albums, similar photos, "on this day" and zip
   downloads.
 - **Trash:** deleted photos can be restored for 30 days.
-- **Several accounts:** each sees only its own photos. Registration closes after the first one.
+- **Several accounts:** each sees only its own photos. Registration closes after the first one. A
+  forgotten password is set anew with a code by email, and Google can be a second way in.
 
 ## Start it
 

@@ -6,14 +6,14 @@ use std::sync::Arc;
 use crate::app::AppState;
 use crate::auth::{
     dtos::{EmailCodeDto, LoginResponseDto},
-    services::{CodeService, NotSent, PasswordService, SignInService},
+    services::{CodeService, GoogleService, NotSent, PasswordService, SignInService},
     visitor::Visitor,
 };
 use crate::email::{self, Mail, Reason, hint};
 use crate::errors::app_error::AppError;
 use crate::errors::extract::Json;
 use crate::user::{
-    dtos::{AskForCodeDto, ChangePasswordDto, UserResponseDto},
+    dtos::{AskForCodeDto, ChangePasswordDto, ConnectGoogleDto, UserResponseDto},
     models::UserModel,
     services::UserService,
 };
@@ -108,5 +108,72 @@ pub async fn change_password(
     .map_err(AppError::unavailable)?;
     state.email.wake();
     tracing::info!("Password changed: user_id={}", user.id);
+    Ok(Json(SignInService::tokens(&state, &visitor, &user).await?))
+}
+
+/// Connects any Google account, once the password is right.
+pub async fn connect_google(
+    State(state): State<Arc<AppState>>,
+    Extension(current): Extension<UserModel>,
+    visitor: Visitor,
+    Json(payload): Json<ConnectGoogleDto>,
+) -> Result<Json<UserResponseDto>, AppError> {
+    let who = GoogleService::verified(&state, &visitor, &payload.credential).await?;
+    SignInService::check_current(&state, &visitor, &current, &payload.password).await?;
+
+    let mut tx = state.db.begin().await.map_err(AppError::unavailable)?;
+    let own = SignInService::lock_own(&mut tx, &current).await?;
+    match &own.google_sub {
+        // The answer got lost, and they ask again.
+        Some(connected) if *connected == who.sub => return Ok(Json(state.describe(own))),
+        Some(_) => {
+            return Err(AppError::Conflict(
+                "A Google account is connected already. Disconnect it first.".into(),
+            ));
+        }
+        None => {}
+    }
+    let user = GoogleService::connect(&mut tx, &state, &own, &who)
+        .await
+        .map_err(AppError::unavailable)?
+        .ok_or_else(|| {
+            AppError::Conflict("That Google account is connected to another account.".into())
+        })?;
+    tx.commit().await.map_err(AppError::unavailable)?;
+    state.email.wake();
+    Ok(Json(state.describe(user)))
+}
+
+/// Disconnects Google and signs every other device out: whoever came in with it must be out. The
+/// answer is a new sign-in for this one.
+pub async fn disconnect_google(
+    State(state): State<Arc<AppState>>,
+    Extension(current): Extension<UserModel>,
+    visitor: Visitor,
+) -> Result<Json<LoginResponseDto>, AppError> {
+    let mut tx = state.db.begin().await.map_err(AppError::unavailable)?;
+    let own = SignInService::lock_own(&mut tx, &current).await?;
+    if own.google_sub.is_none() {
+        // Recording the sign-in would wait for this lock.
+        tx.rollback().await.map_err(AppError::unavailable)?;
+        return Ok(Json(SignInService::tokens(&state, &visitor, &own).await?));
+    }
+    if own.password_hash.is_none() {
+        return Err(AppError::Conflict(
+            "Set a password first, so you can still sign in.".into(),
+        ));
+    }
+    let user = async {
+        GoogleService::disconnect(&mut tx, own.id).await?;
+        let user = UserService::end_sign_ins(&mut tx, own.id).await?;
+        let mail = Mail::GoogleDisconnected;
+        state.email.tell(&mut tx, &user, &mail).await?;
+        tx.commit().await?;
+        Ok(user)
+    }
+    .await
+    .map_err(AppError::unavailable)?;
+    state.email.wake();
+    tracing::info!("Google disconnected: user_id={}", user.id);
     Ok(Json(SignInService::tokens(&state, &visitor, &user).await?))
 }

@@ -4,7 +4,8 @@ use std::sync::Arc;
 use crate::app::AppState;
 use crate::auth::{
     dtos::{
-        EmailCodeDto, ForgotPasswordDto, LoginResponseDto, ResetPasswordDto, ResetTokenDto, WaysDto,
+        EmailCodeDto, ForgotPasswordDto, GoogleWayDto, LoginResponseDto, ResetPasswordDto,
+        ResetTokenDto, WaysDto,
     },
     services::{CodeService, ResetService, SignInService},
     visitor::Visitor,
@@ -17,7 +18,10 @@ use crate::errors::extract::Json;
 pub async fn ways(State(state): State<Arc<AppState>>) -> Json<WaysDto> {
     Json(WaysDto {
         email: state.email.is_set_up(),
-        google: None,
+        google: state.google.as_ref().map(|google| GoogleWayDto {
+            client_id: google.client_id().into(),
+            web_app: state.web_app.clone(),
+        }),
     })
 }
 

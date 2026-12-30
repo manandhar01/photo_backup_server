@@ -1,4 +1,5 @@
 pub mod claims_dto;
+pub mod google_dto;
 pub mod login_activity_dto;
 pub mod login_request_dto;
 pub mod login_response_dto;
@@ -8,6 +9,7 @@ pub mod register_request_dto;
 pub mod verify_token_response_dto;
 
 pub use claims_dto::*;
+pub use google_dto::*;
 pub use login_activity_dto::*;
 pub use login_request_dto::*;
 pub use login_response_dto::*;

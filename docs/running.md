@@ -152,7 +152,8 @@ left empty is the same as one left out.
 | --- | --- | --- |
 | `ALLOW_REGISTRATION` | `false` | `true` lets anyone who can reach the server make an account. Otherwise only the first account can be registered; see [Accounts](#accounts) |
 | `ADMIN_EMAILS` | none | Comma-separated emails of admin accounts, which can see every account's phone backups (`/admin/backups`) and start integrity scans and backups by hand. Scheduled scans and backups run regardless |
-| `FRONTEND_ORIGIN` | any origin | Comma-separated addresses of web apps that may call the server, without a path |
+| `FRONTEND_ORIGIN` | any origin | Comma-separated addresses of web apps that may call the server, without a path. The first is where phones are sent to sign in with Google |
+| `GOOGLE_CLIENT_ID` | not set (off) | For "Continue with Google"; see [Google](#google) |
 | `TRUSTED_PROXIES` | none | Comma-separated IP addresses of reverse proxies whose `X-Forwarded-For` is believed; see [Reverse proxy](#reverse-proxy) |
 | `JWT_VALIDITY` | `3600` | Access token lifetime, seconds |
 | `JWT_REFRESH_VALIDITY` | `7776000` | Refresh token lifetime, seconds (90 days). Every refresh issues a new token, so this is how long a device, e.g. a phone backing up in the background, can go without connecting before signing in again |
@@ -227,6 +228,21 @@ docker compose exec -it server photo_backup_server reset-password someone@exampl
 
 **Too many wrong passwords** block signing in for up to 15 minutes. Restarting the server clears that.
 Devices that are signed in aren't affected.
+
+### Google
+
+Optional. People with an account can then also sign in with Google; it never makes an account.
+
+1. In the [Google Cloud console](https://console.cloud.google.com/), make a project named as Google's page
+   should call your server, set up its consent screen for external users, and publish it.
+2. Under Credentials, make an OAuth client ID of the type **Web application**, with this authorised redirect
+   URI: the web app's address and `/google`, for example `https://photos.example.com/google`. Google wants
+   `https` there.
+3. Set `GOOGLE_CLIENT_ID` to the client id (the secret isn't needed) and `FRONTEND_ORIGIN` to the web app's
+   address, and restart.
+
+An account whose confirmed email is a Gmail or Google Workspace address is connected when its owner first
+uses the button. Any other Google account is connected in the web app, under Account, with the password.
 
 ## Reverse proxy
 

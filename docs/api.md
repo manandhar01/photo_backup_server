@@ -39,7 +39,7 @@ is for people and may change; programs should use the status or `code`. Only `41
 
 | Method | Route | Description |
 | --- | --- | --- |
-| `GET` | `/auth/ways` | *Open.* What the server offers besides email and password: `{"email": true, "google": null}`. `email`: it can send codes. Older servers answer `404`: offer neither |
+| `GET` | `/auth/ways` | *Open.* What the server offers besides email and password: `{"email": true, "google": {"client_id", "web_app"}}`. `email`: it can send codes. `google` is `null` when it is off; `web_app` is where phones sign in with it, or `null`. Older servers answer `404`: offer neither |
 | `POST` | `/auth/register` | *Open.* Create an account; `403` when registration is closed |
 | `POST` | `/auth/login` | *Open.* Log in and receive tokens |
 | `POST` | `/auth/refresh-tokens` | Exchange a refresh token for new tokens |
@@ -48,10 +48,15 @@ is for people and may change; programs should use the status or `code`. Only `41
 | `POST` | `/auth/forgot-password` | *Open.* Send a code: `{"email"}`. Always `204`, whether or not one was sent |
 | `POST` | `/auth/reset-code` | *Open.* Check it: `{"email", "code"}`, returns `{"token"}` for the next step |
 | `POST` | `/auth/reset-password` | *Open.* Set the new password: `{"token", "password"}`. Signs in, as `/auth/login` |
+| `POST` | `/auth/google` | *Open.* Sign in with a token that Google signed for `client_id`: `{"credential"}`. `400` if it isn't good, `403` if it is nobody's here, `503` if Google's keys can't be had |
+| `POST` | `/auth/google/phone` | *Open.* The same in a phone's browser: `{"credential", "challenge"}` returns `{"code"}` |
+| `POST` | `/auth/google/phone/tokens` | *Open.* The phone app exchanges it: `{"code", "verifier"}`. Signs in, as `/auth/login`; `400` if it isn't good any more |
 | `GET` | `/user/self` | Current user, with `is_admin` (whether the account is listed in `ADMIN_EMAILS`), `email_confirmed` and `google_email` (the connected Google account, or `null`) |
 | `POST` | `/user/self/email-code` | Send a code to an address, the present one or a new one: `{"email", "password"}`, with the current password. `204`; `409` if one was sent less than a minute ago |
 | `POST` | `/user/self/email` | Confirm that address, which becomes the account's: `{"email", "code"}`, returns the user. `409` if another account has it |
 | `POST` | `/user/self/password` | Change the password: `{"current", "password"}`. Signs every other device out and returns new tokens for this one |
+| `POST` | `/user/self/google` | Connect a Google account: `{"credential", "password"}`, returns the user. `409` if there is one already, or another account has it |
+| `DELETE` | `/user/self/google` | Disconnect it. Signs every other device out and returns new tokens for this one |
 | `GET` | `/user/id/{id}`, `/user/uuid/{uuid}` | The caller's own account; `404` for any other |
 | `DELETE` | `/user/id/{id}` | Delete the caller's own account; `404` for any other. It can't be used any more, but its photos stay on the server |
 
@@ -69,6 +74,15 @@ doesn't say that. Signing in with the password needs no confirmed email.
 
 **A new password,** set or changed, ends every token of the account at once, access tokens included. One set
 with a code also disconnects Google.
+
+**Google** never makes an account. One is found by the Google account that is connected to it. If there is none,
+the account whose own confirmed email it is gets connected, if Google runs that address (Gmail or Workspace).
+Without `GOOGLE_CLIENT_ID` the routes that take a `credential` answer `404`.
+
+**Google on a phone.** The phone app makes up a random `verifier`, keeps it, and opens
+`<web_app>/google/phone?challenge=…` in the browser, with the verifier's SHA-256 in lowercase hex. After Google, that page
+goes to `photobackupapp://auth/google?code=…` (or `?error=cancelled`, `failed` or `unknown`). The code works
+once, for 2 minutes, and only with the verifier, so another app that catches the link can't use it.
 
 **Logging out** ends every token given out for that sign-in. Other devices stay signed in.
 

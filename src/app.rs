@@ -16,7 +16,10 @@ use tokio_util::task::TaskTracker;
 use tower_http::cors::CorsLayer;
 
 use crate::album::routes::album_routes;
-use crate::auth::{routes::auth_routes, services::AttemptLimits};
+use crate::auth::{
+    routes::auth_routes,
+    services::{AttemptLimits, PhoneCodes},
+};
 use crate::backup::services::BackupConfig;
 use crate::config::{Settings, TokenSettings};
 use crate::device::routes::device_routes;
@@ -70,6 +73,30 @@ pub struct AppState {
     /// Attempts to sign in and to register.
     pub attempts: Arc<AttemptLimits>,
     pub email: Email,
+    /// `None` when GOOGLE_CLIENT_ID is not set.
+    pub google: Option<Google>,
+    /// The web app's address: the first one in FRONTEND_ORIGIN.
+    pub web_app: Option<String>,
+    /// Sign-ins on their way from a phone's browser to the phone app.
+    pub phone_codes: Arc<PhoneCodes>,
+}
+
+/// Checks what Google says about who signs in. Clones share it.
+#[derive(Clone)]
+pub struct Google(pub Arc<mainstay::google::Google>);
+
+impl std::ops::Deref for Google {
+    type Target = mainstay::google::Google;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl std::fmt::Debug for Google {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Google")
+    }
 }
 
 impl AppState {
@@ -173,6 +200,16 @@ pub async fn create_app(settings: Settings, stop: Stop) -> Result<(Router, Arc<A
         changes: TaskTracker::new(),
         attempts: Default::default(),
         email,
+        google: settings
+            .google_client_id
+            .and_then(|id| mainstay::google::Google::new(&id))
+            .map(|google| Google(Arc::new(google))),
+        web_app: settings
+            .frontend_origins
+            .first()
+            .and_then(|origin| origin.to_str().ok())
+            .map(Into::into),
+        phone_codes: Default::default(),
     });
     if state.admin_emails.is_empty() {
         tracing::info!("ADMIN_EMAILS is not set: nobody can see the family backup overview");

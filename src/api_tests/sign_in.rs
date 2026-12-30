@@ -696,3 +696,358 @@ fn what_an_email_address_is() {
         assert!(normalize(bad).is_err(), "{bad}");
     }
 }
+
+// ---------------------------------------------------------------- Google
+
+const CLIENT: &str = "test.apps.googleusercontent.com";
+
+fn app_with_google(pool: PgPool) -> TestApp {
+    let google = mainstay::google::Google::with_keys(CLIENT, mainstay_test::google::JWKS).unwrap();
+    app_with_mail(pool).with(|state| {
+        state.google = Some(crate::app::Google(Arc::new(google)));
+        state.web_app = Some("https://photos.example.com".into());
+    })
+}
+
+/// What Google signs for somebody.
+fn signed(sub: &str, email: &str) -> String {
+    mainstay_test::google::token(CLIENT, json!({"sub": sub, "email": email}))
+}
+
+impl TestApp {
+    async fn google(&self, credential: &str) -> TestResponse {
+        let body = json!({"credential": credential});
+        self.post("/auth/google", None, body).await
+    }
+
+    async fn connect(&self, token: &str, credential: &str, password: &str) -> TestResponse {
+        let body = json!({"credential": credential, "password": password});
+        self.post("/user/self/google", Some(token), body).await
+    }
+
+    async fn disconnect(&self, token: &str) -> TestResponse {
+        self.request(Method::DELETE, "/user/self/google", Some(token), None, &[])
+            .await
+    }
+
+    /// An account with a confirmed address at Gmail.
+    async fn at_gmail(&self, name: &str) -> (String, String) {
+        let (access, refresh) = self.user(name).await;
+        let res = self.confirm(&access, &format!("{name}@gmail.com")).await;
+        assert_eq!(res.status, StatusCode::OK, "{:?}", res.json());
+        (access, refresh)
+    }
+}
+
+const UNKNOWN: &str = "No account uses this Google account. Sign in with your password and \
+                       connect it under Account.";
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_confirmed_gmail_address_connects_by_itself(pool: PgPool) {
+    let app = app_with_google(pool.clone());
+    let res = app
+        .request(Method::GET, "/auth/ways", None, None, &[])
+        .await;
+    let google = json!({"client_id": CLIENT, "web_app": "https://photos.example.com"});
+    assert_eq!(res.json()["google"], google);
+
+    let (phone, _) = app.at_gmail("alice").await;
+    let (access, refresh) = tokens(&app.google(&signed("1", "Alice@gmail.com")).await);
+    assert!(app.verifies(&access).await && app.verifies(&phone).await);
+    app.next_token(&refresh).await;
+    assert_eq!(app.notices().await, ["google-connected alice@gmail.com"]);
+    let me = app
+        .request(Method::GET, "/user/self", Some(&access), None, &[])
+        .await;
+    assert!(!me.json().to_string().contains("google_sub"));
+
+    // From then on by Google's id, whatever the address is by now.
+    tokens(&app.google(&signed("1", "other@example.com")).await);
+    assert_eq!(app.notices().await.len(), 1);
+    // Somebody else who has the address now, or another of theirs: the link stays.
+    tokens(&app.google(&signed("2", "alice@gmail.com")).await);
+    assert_eq!(app.account("alice").await.google_sub.as_deref(), Some("1"));
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn what_doesnt_connect_by_itself_looks_like_nobody(pool: PgPool) {
+    let app = app_with_google(pool.clone());
+    app.user("alice").await;
+    // Typed in and never confirmed: it may be somebody else's.
+    sqlx::query("update sys_users set email = 'alice@gmail.com' where username = 'alice'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    app.confirmed("bob").await;
+    let (gone, _) = app.at_gmail("gone").await;
+    tokens(&app.google(&signed("9", "gone@gmail.com")).await);
+    let uri = format!("/user/id/{}", id_of(&pool, "gone").await);
+    assert_eq!(
+        app.status(Method::DELETE, &uri, &gone).await,
+        StatusCode::OK
+    );
+
+    for (sub, email) in [
+        ("1", "alice@gmail.com"),
+        // Google checked it once, and doesn't run it.
+        ("2", "bob@example.com"),
+        ("9", "gone@gmail.com"),
+        ("4", "nobody@gmail.com"),
+    ] {
+        says(&app.google(&signed(sub, email)).await, 403, UNKNOWN);
+    }
+    assert!(app.account("alice").await.google_sub.is_none());
+    assert!(app.account("bob").await.google_sub.is_none());
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn bad_google_tokens_are_refused_and_counted(pool: PgPool) {
+    let app = app_with_google(pool.clone());
+    app.at_gmail("alice").await;
+    let refused = "Google sign-in didn't work. Try again.";
+    let other = mainstay_test::google::token("other.apps.googleusercontent.com", json!({}));
+    says(&app.google(&other).await, 400, refused);
+    let good = signed("1", "alice@gmail.com");
+    for _ in 0..29 {
+        says(&app.google(&good[..good.len() - 9]).await, 400, refused);
+    }
+    assert!(is_too_many(&app.google(&good).await));
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn google_can_be_off_or_away(pool: PgPool) {
+    let app = app_with_google(pool.clone());
+    let (alice, _) = app.at_gmail("alice").await;
+    tokens(&app.google(&signed("1", "alice@gmail.com")).await);
+
+    let app = app.with(|state| state.google = None);
+    let off = "Google sign-in isn't set up on this server.";
+    says(&app.google(&signed("1", "a@gmail.com")).await, 404, off);
+    let res = app.connect(&alice, "x", "correct horse").await;
+    says(&res, 404, off);
+    // Taking it away works all the same.
+    let (access, _) = tokens(&app.disconnect(&alice).await);
+    assert!(app.account("alice").await.google_sub.is_none());
+    assert!(app.verifies(&access).await);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn two_first_sign_ins_with_google_at_once(pool: PgPool) {
+    let app = app_with_google(pool);
+    app.at_gmail("alice").await;
+    let credential = signed("1", "alice@gmail.com");
+    let (a, b) = tokio::join!(app.google(&credential), app.google(&credential));
+    for res in [&a, &b] {
+        tokens(res);
+    }
+    assert_eq!(app.notices().await.len(), 1);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn connecting_and_disconnecting_google(pool: PgPool) {
+    let app = app_with_google(pool.clone());
+    let (alice, _) = app.confirmed("alice").await;
+    let (phone, phone_refresh) = app.sign_in("alice").await;
+    let (bob, _) = app.confirmed("bob").await;
+    let credential = signed("1", "alice@outlook.com");
+
+    let res = app.connect(&alice, &credential, "wrong").await;
+    says(&res, 400, WRONG_PASSWORD);
+    let res = app.connect(&alice, "rubbish", "correct horse").await;
+    says(&res, 400, "Google sign-in didn't work. Try again.");
+    assert!(app.account("alice").await.google_sub.is_none());
+
+    // Twice: the first answer got lost.
+    for _ in 0..2 {
+        let res = app.connect(&alice, &credential, "correct horse").await;
+        assert_eq!(res.status, StatusCode::OK, "{:?}", res.json());
+        assert_eq!(res.json()["google_email"], "alice@outlook.com");
+    }
+    assert_eq!(app.notices().await, ["google-connected alice@example.com"]);
+    let second = signed("2", "second@gmail.com");
+    let res = app.connect(&alice, &second, "correct horse").await;
+    let already = "A Google account is connected already. Disconnect it first.";
+    says(&res, 409, already);
+    let res = app.connect(&bob, &credential, "correct horse").await;
+    let elsewhere = "That Google account is connected to another account.";
+    says(&res, 409, elsewhere);
+
+    let (by_google, _) = tokens(&app.google(&credential).await);
+    let (access, _) = tokens(&app.disconnect(&alice).await);
+    assert!(app.verifies(&access).await);
+    for ended in [&alice, &phone, &by_google] {
+        assert!(!app.verifies(ended).await);
+    }
+    assert!(app.is_refused(&phone_refresh).await);
+    says(&app.google(&credential).await, 403, UNKNOWN);
+    assert_eq!(app.login_status(ALICE).await, StatusCode::OK);
+
+    // Nothing is connected any more: nobody is signed out.
+    tokens(&app.disconnect(&access).await);
+    assert!(app.verifies(&access).await);
+    assert_eq!(app.notices().await.len(), 2);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn two_accounts_connect_the_same_google_account_at_once(pool: PgPool) {
+    let app = app_with_google(pool);
+    let (alice, _) = app.user("alice").await;
+    let (bob, _) = app.user("bob").await;
+    let credential = signed("1", "x@gmail.com");
+    let (a, b) = tokio::join!(
+        app.connect(&alice, &credential, "correct horse"),
+        app.connect(&bob, &credential, "correct horse")
+    );
+    let mut statuses = [a.status.as_u16(), b.status.as_u16()];
+    statuses.sort();
+    assert_eq!(statuses, [200, 409]);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn the_last_way_in_stays(pool: PgPool) {
+    let app = app_with_google(pool.clone());
+    let (alice, _) = app.at_gmail("alice").await;
+    tokens(&app.google(&signed("1", "alice@gmail.com")).await);
+    sqlx::query("update sys_users set password_hash = null where username = 'alice'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let res = app.disconnect(&alice).await;
+    let first = "Set a password first, so you can still sign in.";
+    says(&res, 409, first);
+    assert!(app.verifies(&alice).await);
+}
+
+/// Whoever knew the old password connected their own Google account.
+#[sqlx::test(migrations = "./migrations")]
+async fn google_during_a_new_password_is_refused(pool: PgPool) {
+    let app = Arc::new(app_with_google(pool.clone()));
+    let (alice, _) = app.confirmed("alice").await;
+    let thief = signed("1", "thief@gmail.com");
+    app.connect(&alice, &thief, "correct horse").await;
+
+    let mut tx = pool.begin().await.unwrap();
+    let id = id_of(&pool, "alice").await;
+    UserService::lock(&mut tx, id).await.unwrap().unwrap();
+    let signing_in = {
+        let (app, thief) = (app.clone(), thief.clone());
+        tokio::spawn(async move { app.google(&thief).await.status })
+    };
+    let connecting = {
+        let (app, alice, thief) = (app.clone(), alice.clone(), thief.clone());
+        tokio::spawn(async move { app.connect(&alice, &thief, "correct horse").await.status })
+    };
+    tokio::time::sleep(std::time::Duration::from_millis(800)).await;
+    assert!(!signing_in.is_finished() && !connecting.is_finished());
+    crate::auth::services::GoogleService::disconnect(&mut tx, id)
+        .await
+        .unwrap();
+    UserService::end_sign_ins(&mut tx, id).await.unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(signing_in.await.unwrap(), StatusCode::FORBIDDEN);
+    assert_eq!(connecting.await.unwrap(), StatusCode::UNAUTHORIZED);
+    assert!(app.account("alice").await.google_sub.is_none());
+}
+
+// ---------------------------------------------------------------- Google on a phone
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_phone_finishes_a_sign_in_from_its_browser(pool: PgPool) {
+    let app = app_with_google(pool.clone());
+    let (alice, _) = app.at_gmail("alice").await;
+    let again = "This sign-in didn't finish. Try again.";
+    let credential = signed("1", "alice@gmail.com");
+    let challenge = sha256_hex(b"the phone's secret");
+    let ask = async |credential: &str, challenge: &str| {
+        let body = json!({"credential": credential, "challenge": challenge});
+        app.post("/auth/google/phone", None, body).await
+    };
+    let give = async || {
+        let res = ask(&credential, &challenge).await;
+        assert_eq!(res.status, StatusCode::OK, "{:?}", res.json());
+        assert!(res.json()["access_token"].is_null());
+        res.json()["code"].as_str().unwrap().to_string()
+    };
+    let take = async |code: &str, verifier: &str| {
+        let body = json!({"code": code, "verifier": verifier});
+        app.post("/auth/google/phone/tokens", None, body).await
+    };
+
+    // Before the token is looked at.
+    says(&ask("rubbish", "too short").await, 400, again);
+    says(
+        &ask(&signed("3", "b@gmail.com"), &challenge).await,
+        403,
+        UNKNOWN,
+    );
+
+    let code = give().await;
+    let (access, refresh) = tokens(&take(&code, "the phone's secret").await);
+    assert!(app.verifies(&access).await);
+    app.next_token(&refresh).await;
+    says(&take(&code, "the phone's secret").await, 400, again);
+    let code = give().await;
+    says(&take(&code, "another app's").await, 400, again);
+    says(&take(&code, "the phone's secret").await, 400, again);
+
+    // A new password in between, or no account any more.
+    let code = give().await;
+    app.end_sign_ins("alice").await;
+    says(&take(&code, "the phone's secret").await, 400, again);
+    assert!(!app.verifies(&alice).await);
+    let code = give().await;
+    let (alice, _) = tokens(&app.google(&credential).await);
+    let uri = format!("/user/id/{}", id_of(&pool, "alice").await);
+    assert_eq!(
+        app.status(Method::DELETE, &uri, &alice).await,
+        StatusCode::OK
+    );
+    says(&take(&code, "the phone's secret").await, 400, again);
+}
+
+/// For trying the clients by hand, without Google and without sending emails:
+/// `BY_HAND=4010 cargo test by_hand -- --ignored --nocapture`, then ctrl-c. It has a database and
+/// a folder of its own. `/by-hand/google?sub=1&email=a@gmail.com&nonce=…` answers what Google would
+/// sign, and `/by-hand/code?email=…` the newest code for an address.
+#[sqlx::test(migrations = "./migrations")]
+#[ignore = "runs until it is stopped"]
+async fn by_hand(pool: PgPool) {
+    use axum::{extract::Query, routing::get};
+    use std::collections::HashMap;
+
+    let port: u16 = std::env::var("BY_HAND").unwrap().parse().unwrap();
+    let app = app_with_google(pool.clone()).with(|state| {
+        state.web_app = Some("http://localhost:3001".into());
+    });
+    app.at_gmail("gmail").await;
+    app.confirmed("alice").await;
+    app.user("new").await;
+    type Asked = Query<HashMap<String, String>>;
+    let google = async |Query(asked): Asked| mainstay_test::google::token(CLIENT, json!(asked));
+    let code = async move |Query(asked): Asked| {
+        let sql = "select payload->'Code'->>'code' from sys_email_outbox
+                   where to_address = $1 and payload is not null order by id desc limit 1";
+        let found: Option<String> = sqlx::query_scalar(sql)
+            .bind(&asked["email"])
+            .fetch_optional(&pool)
+            .await
+            .unwrap()
+            .flatten();
+        found.unwrap_or_default()
+    };
+    let router = build_router(app.state.clone())
+        .merge(
+            Router::new()
+                .route("/by-hand/google", get(google))
+                .route("/by-hand/code", get(code)),
+        )
+        .layer(crate::app::cors_layer(Vec::new()));
+    let listener = tokio::net::TcpListener::bind(("0.0.0.0", port))
+        .await
+        .unwrap();
+    println!(
+        "http://localhost:{port}, accounts gmail@gmail.com, alice@example.com and new@example.com"
+    );
+    let service = router.into_make_service_with_connect_info::<SocketAddr>();
+    axum::serve(listener, service).await.unwrap();
+}

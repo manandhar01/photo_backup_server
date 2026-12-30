@@ -94,6 +94,9 @@ fn build_test_app(
         changes: Default::default(),
         attempts: Default::default(),
         email: Email::new(pool.clone(), &Default::default()).unwrap(),
+        google: None,
+        web_app: None,
+        phone_codes: Default::default(),
     });
 
     let router = build_router(state.clone())

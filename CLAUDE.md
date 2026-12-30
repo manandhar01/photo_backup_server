@@ -47,9 +47,13 @@ working. Read how both clients use a route before changing what it answers.
   all background work, `config/` reads the settings.
 - Each area (`media`, `album`, `auth`, `user`, `device`, `storage`, `backup`) has some of `routes`,
   `handlers`, `services`, `dtos` and `models`. Handlers stay thin; the work is in services.
+- `email/` queues and sends emails. What changes how somebody signs in is in `auth/services` and
+  `user/handlers/account_handler.rs`: it locks the account's row, looks again at what allowed it
+  (`SignInService::lock_own`), and commits before making new tokens.
 - `media/services/finish_service.rs` turns chunks into a stored photo. Read its comments before
   changing it.
 - `api_tests.rs` tests the API against a real database, a fresh one per test (`#[sqlx::test]`).
+  `api_tests/sign_in.rs` also has `by_hand`, a server for trying the clients without Google.
 - [mainstay](https://github.com/manandhar01/mainstay) is a shared crate, pinned to a tag: passwords,
   limits, settings, stopping, workers. Look there before writing a helper.
 

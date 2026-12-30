@@ -13,3 +13,11 @@ pub struct ChangePasswordDto {
     pub current: String,
     pub password: String,
 }
+
+#[derive(Deserialize)]
+pub struct ConnectGoogleDto {
+    /// The token that Google signed.
+    pub credential: String,
+    /// The current one.
+    pub password: String,
+}
