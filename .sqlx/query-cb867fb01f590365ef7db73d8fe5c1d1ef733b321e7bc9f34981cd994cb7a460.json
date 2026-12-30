@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "delete from sys_password_resets where expires_at < now()",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "cb867fb01f590365ef7db73d8fe5c1d1ef733b321e7bc9f34981cd994cb7a460"
+}

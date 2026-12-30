@@ -152,10 +152,30 @@ left empty is the same as one left out.
 | --- | --- | --- |
 | `ALLOW_REGISTRATION` | `false` | `true` lets anyone who can reach the server make an account. Otherwise only the first account can be registered; see [Accounts](#accounts) |
 | `ADMIN_EMAILS` | none | Comma-separated emails of admin accounts, which can see every account's phone backups (`/admin/backups`) and start integrity scans and backups by hand. Scheduled scans and backups run regardless |
-| `FRONTEND_ORIGIN` | any origin | Comma-separated addresses of web apps that may call the server, without a path |
+| `FRONTEND_ORIGIN` | any origin | Comma-separated addresses of web apps that may call the server, without a path. The first is where phones are sent to sign in with Google |
+| `GOOGLE_CLIENT_ID` | not set (off) | For "Continue with Google"; see [Google](#google) |
 | `TRUSTED_PROXIES` | none | Comma-separated IP addresses of reverse proxies whose `X-Forwarded-For` is believed; see [Reverse proxy](#reverse-proxy) |
 | `JWT_VALIDITY` | `3600` | Access token lifetime, seconds |
 | `JWT_REFRESH_VALIDITY` | `7776000` | Refresh token lifetime, seconds (90 days). Every refresh issues a new token, so this is how long a device, e.g. a phone backing up in the background, can go without connecting before signing in again |
+
+**Email**
+
+For [forgotten passwords](#email). Without `SMTP_HOST` the server sends none, and everything else works.
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `SMTP_HOST` | not set (off) | The mail server's name |
+| `SMTP_PORT` | `587` | Its port |
+| `SMTP_TLS` | `starttls` | `starttls`, `tls` (usually port 465), or `none`, only for a mail server on the same machine |
+| `SMTP_USER` | none | User name to sign in with |
+| `SMTP_PASS` | none | Its password |
+| `MAIL_FROM` | required with `SMTP_HOST` | The sender, e.g. `Photo Backup <photos@example.com>` |
+| `SMTP_BACKUP_HOST` | none | A second mail server, for what the first one doesn't take |
+| `SMTP_BACKUP_PORT` | `587` | Its port |
+| `SMTP_BACKUP_TLS` | `starttls` | As `SMTP_TLS` |
+| `SMTP_BACKUP_USER` | none | User name to sign in with |
+| `SMTP_BACKUP_PASS` | none | Its password |
+| `SMTP_BACKUP_FROM` | `MAIL_FROM` | The sender there |
 
 **Backups**
 
@@ -191,8 +211,38 @@ restart again.
 restart. Such an email can't be registered later, because nothing proves that it belongs to whoever
 types it. Only the very first account may use one.
 
+**Email.** With a mail server in the [settings](#settings), people can set a new password with a code when
+they forget theirs. That needs an address known to be theirs: each person confirms it once with a code, in
+the web app or the phone app. Accounts from before start unconfirmed and sign in as always. The log says
+every 10 minutes whether email works, in a line with `email: ok` or `email: failed`.
+
+**A forgotten password without email,** or for an unconfirmed address, is set on the server, with the same
+settings as the server has:
+
+```bash
+photo_backup_server reset-password someone@example.com    # asks for the new one twice
+docker compose exec -it server photo_backup_server reset-password someone@example.com
+```
+
+**A new password signs every device out,** also phones: they back up again once somebody signs in on them.
+
 **Too many wrong passwords** block signing in for up to 15 minutes. Restarting the server clears that.
 Devices that are signed in aren't affected.
+
+### Google
+
+Optional. People with an account can then also sign in with Google; it never makes an account.
+
+1. In the [Google Cloud console](https://console.cloud.google.com/), make a project named as Google's page
+   should call your server, set up its consent screen for external users, and publish it.
+2. Under Credentials, make an OAuth client ID of the type **Web application**, with this authorised redirect
+   URI: the web app's address and `/google`, for example `https://photos.example.com/google`. Google wants
+   `https` there.
+3. Set `GOOGLE_CLIENT_ID` to the client id (the secret isn't needed) and `FRONTEND_ORIGIN` to the web app's
+   address, and restart.
+
+An account whose confirmed email is a Gmail or Google Workspace address is connected when its owner first
+uses the button. Any other Google account is connected in the web app, under Account, with the password.
 
 ## Reverse proxy
 
@@ -300,6 +350,9 @@ the next backup from a phone that still has them repairs them.
 At start the server brings its database up to date, before it accepts requests. If that fails, it says
 why and doesn't start. An older version refuses a database that a newer one has updated, so make a
 backup first if you may want to go back.
+
+Versions from before email codes don't know that a new password ends sign-ins. If you go back to one,
+set a new `JWT_SECRET` too: it signs everybody out, also whoever a new password had shut out.
 
 If the server says that some accounts' emails differ only in letter case, give all but one of them
 another email (`update users set email = '...' where id = ...`), then start it again. It changes

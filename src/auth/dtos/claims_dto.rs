@@ -5,6 +5,10 @@ pub struct ClaimsDto {
     pub sub: i32,
     pub exp: usize,
     pub refresh: bool,
+    /// The account's `session_version` when the token was made. Missing, so 0, in tokens from
+    /// before there was one.
+    #[serde(default)]
+    pub ver: i32,
     /// Unique token id, so two tokens issued in the same second never collide.
     #[serde(default)]
     pub jti: String,

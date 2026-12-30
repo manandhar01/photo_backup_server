@@ -18,7 +18,7 @@ use crate::auth::{
 use crate::config::TokenSettings;
 use crate::errors::app_error::AppError;
 use crate::user::models::UserModel;
-use crate::utility::hex::to_hex;
+use crate::utility::hex::sha256;
 
 pub struct RefreshTokenService {}
 
@@ -86,12 +86,10 @@ impl RefreshTokenService {
         replaces: Option<ReplacedTokenDto>,
     ) -> Result<LoginResponseDto, AppError> {
         Ok(LoginResponseDto {
-            access_token: AuthService::generate_access_token(settings, user.id)
+            access_token: AuthService::generate_access_token(settings, user)
                 .map_err(|_| AppError::internal())?,
-            refresh_token: AuthService::generate_refresh_token(
-                settings, user.id, sign_in, replaces,
-            )
-            .map_err(|_| AppError::internal())?,
+            refresh_token: AuthService::generate_refresh_token(settings, user, sign_in, replaces)
+                .map_err(|_| AppError::internal())?,
         })
     }
 
@@ -123,11 +121,6 @@ impl RefreshTokenService {
                 .await?;
         Ok(result.rows_affected())
     }
-}
-
-fn sha256(text: &str) -> String {
-    use sha2::{Digest, Sha256};
-    to_hex(&Sha256::digest(text.as_bytes()))
 }
 
 /// The sign-in a token belongs to. A token from before they had ids starts one, named after

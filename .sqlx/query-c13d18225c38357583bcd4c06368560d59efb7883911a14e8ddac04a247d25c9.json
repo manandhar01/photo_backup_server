@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "insert into sys_password_resets (user_id, token_hash, email, expires_at)\n               values ($1, $2, $3, now() + interval '15 minutes')\n               on conflict (user_id) do update set token_hash = excluded.token_hash,\n                   email = excluded.email, expires_at = excluded.expires_at",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int4",
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "c13d18225c38357583bcd4c06368560d59efb7883911a14e8ddac04a247d25c9"
+}

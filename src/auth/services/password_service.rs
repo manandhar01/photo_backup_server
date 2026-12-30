@@ -13,9 +13,21 @@ use crate::user::{models::UserModel, services::UserService};
 /// versions stored.
 const BCRYPT_STAND_IN: &str = "$2b$12$hIoikipp1aJL0b3LdZRcyer1Chu5MRhQw6pE4Y7AgnyzDg1Fkajd2";
 
+const MIN_LENGTH: usize = 8;
+
 pub struct PasswordService {}
 
 impl PasswordService {
+    /// Whether it may be somebody's new password.
+    pub fn check_new(password: &str) -> Result<(), AppError> {
+        if password.chars().count() < MIN_LENGTH {
+            return Err(AppError::BadRequest(format!(
+                "Password must be at least {MIN_LENGTH} characters"
+            )));
+        }
+        Ok(())
+    }
+
     pub async fn hash(password: &str) -> Result<String, AppError> {
         password::hash(password).await.map_err(|e| {
             tracing::error!("Could not hash a password: {e}");

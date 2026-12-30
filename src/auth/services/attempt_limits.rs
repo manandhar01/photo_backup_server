@@ -53,6 +53,8 @@ impl AttemptLimit {
 pub struct AttemptLimits {
     pub sign_in: AttemptLimit,
     pub registration: AttemptLimit,
+    /// Asking for a code by email. Every one counts.
+    pub codes: AttemptLimit,
 }
 
 impl std::fmt::Debug for AttemptLimits {

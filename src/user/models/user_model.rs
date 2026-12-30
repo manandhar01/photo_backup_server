@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use sqlx::FromRow;
 use uuid::Uuid;
 
-#[derive(Debug, Serialize, Deserialize, FromRow)]
+#[derive(Debug, Clone, Serialize, Deserialize, FromRow)]
 pub struct UserModel {
     pub id: i32,
     pub uuid: Uuid,
@@ -17,21 +17,11 @@ pub struct UserModel {
     pub deleted_at: Option<DateTime<Utc>>,
     pub created_by: Option<i32>,
     pub updated_by: Option<i32>,
-}
 
-impl Clone for UserModel {
-    fn clone(&self) -> Self {
-        Self {
-            id: self.id,
-            uuid: self.uuid,
-            email: self.email.clone(),
-            username: self.username.clone(),
-            password_hash: self.password_hash.clone(),
-            created_at: self.created_at,
-            updated_at: self.updated_at,
-            deleted_at: self.deleted_at,
-            created_by: self.created_by,
-            updated_by: self.updated_by,
-        }
-    }
+    /// Tokens carry it. Raising it ends every one given out before.
+    pub session_version: i32,
+    /// When a code sent to `email` was right; until then the address proves nothing.
+    pub email_verified_at: Option<DateTime<Utc>>,
+    pub google_sub: Option<String>,
+    pub google_email: Option<String>,
 }

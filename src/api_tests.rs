@@ -18,8 +18,11 @@ use tower::ServiceExt;
 use crate::app::{AppState, build_router};
 use crate::backup::services::{BackupConfig, PgAddress};
 use crate::config::TokenSettings;
+use crate::email::Email;
 use crate::media::services::RENAMED_ZONES;
 use mainstay::secret::Secret;
+
+mod sign_in;
 
 struct TestApp {
     router: Router,
@@ -90,6 +93,10 @@ fn build_test_app(
         stop: mainstay::serve::Stop::new(),
         changes: Default::default(),
         attempts: Default::default(),
+        email: Email::new(pool.clone(), &Default::default()).unwrap(),
+        google: None,
+        web_app: None,
+        phone_codes: Default::default(),
     });
 
     let router = build_router(state.clone())

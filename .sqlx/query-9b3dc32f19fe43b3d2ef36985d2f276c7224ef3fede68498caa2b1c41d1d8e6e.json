@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "update sys_users set deleted_at = $1, updated_at = $1, updated_by = $2 where id = $3 and deleted_at is null returning *",
+  "query": "update sys_users set email = $2, email_verified_at = now(), updated_at = now()\n               where id = $1 returning *",
   "describe": {
     "columns": [
       {
@@ -112,13 +112,56 @@
             "name": "updated_by"
           }
         }
+      },
+      {
+        "ordinal": 10,
+        "name": "session_version",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "sys_users",
+            "name": "session_version"
+          }
+        }
+      },
+      {
+        "ordinal": 11,
+        "name": "email_verified_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "sys_users",
+            "name": "email_verified_at"
+          }
+        }
+      },
+      {
+        "ordinal": 12,
+        "name": "google_sub",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "sys_users",
+            "name": "google_sub"
+          }
+        }
+      },
+      {
+        "ordinal": 13,
+        "name": "google_email",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "sys_users",
+            "name": "google_email"
+          }
+        }
       }
     ],
     "parameters": {
       "Left": [
-        "Timestamptz",
         "Int4",
-        "Int4"
+        "Varchar"
       ]
     },
     "nullable": [
@@ -131,8 +174,12 @@
       true,
       true,
       true,
+      true,
+      false,
+      true,
+      true,
       true
     ]
   },
-  "hash": "779006f852067ab6670306344bc49d944da3d04215c9729e829408f250d85286"
+  "hash": "9b3dc32f19fe43b3d2ef36985d2f276c7224ef3fede68498caa2b1c41d1d8e6e"
 }

@@ -1,6 +1,6 @@
 use chrono::Utc;
 use mainstay::cause;
-use sqlx::{PgExecutor, PgPool, PgTransaction};
+use sqlx::{PgConnection, PgExecutor, PgPool, PgTransaction};
 use std::path::{Path, PathBuf};
 
 use crate::auth::services::AuthService;
@@ -70,6 +70,69 @@ impl UserService {
         .await
     }
 
+    /// The live account, with its row locked until the transaction ends. Everything that changes
+    /// how somebody signs in takes turns by this.
+    pub async fn lock(conn: &mut PgConnection, user_id: i32) -> sqlx::Result<Option<UserModel>> {
+        sqlx::query_as!(
+            UserModel,
+            r#"select * from sys_users where id = $1 and deleted_at is null for update"#,
+            user_id
+        )
+        .fetch_optional(conn)
+        .await
+    }
+
+    /// Ends every sign-in of the account, access tokens included, and a password reset that
+    /// waits. Returns the account as it is now: tokens made from that work.
+    pub async fn end_sign_ins(conn: &mut PgConnection, user_id: i32) -> sqlx::Result<UserModel> {
+        sqlx::query!(
+            r#"delete from sys_password_resets where user_id = $1"#,
+            user_id
+        )
+        .execute(&mut *conn)
+        .await?;
+        sqlx::query_as!(
+            UserModel,
+            r#"update sys_users set session_version = session_version + 1, updated_at = now()
+               where id = $1 returning *"#,
+            user_id
+        )
+        .fetch_one(conn)
+        .await
+    }
+
+    /// Gives the account an address that a code has shown to be its owner's.
+    pub async fn set_email(
+        conn: &mut PgConnection,
+        user_id: i32,
+        email: &str,
+    ) -> sqlx::Result<UserModel> {
+        sqlx::query_as!(
+            UserModel,
+            r#"update sys_users set email = $2, email_verified_at = now(), updated_at = now()
+               where id = $1 returning *"#,
+            user_id,
+            email
+        )
+        .fetch_one(conn)
+        .await
+    }
+
+    pub async fn set_password(
+        conn: &mut PgConnection,
+        user_id: i32,
+        hash: &str,
+    ) -> sqlx::Result<()> {
+        sqlx::query!(
+            r#"update sys_users set password_hash = $2 where id = $1"#,
+            user_id,
+            hash
+        )
+        .execute(conn)
+        .await?;
+        Ok(())
+    }
+
     /// Whether an account still has a password stored by a version that used bcrypt.
     pub async fn any_bcrypt_password(pool: &PgPool) -> sqlx::Result<bool> {
         sqlx::query_scalar!(
@@ -110,18 +173,24 @@ impl UserService {
         .await
     }
 
-    pub async fn delete_user(pool: &PgPool, user_id: i32) -> sqlx::Result<Option<UserModel>> {
+    /// Its Google account can be connected to another one then.
+    pub async fn delete_user(
+        conn: &mut PgConnection,
+        user_id: i32,
+    ) -> sqlx::Result<Option<UserModel>> {
         let actor_id = AuthService::id();
         let now = Utc::now();
 
         sqlx::query_as!(
             UserModel,
-            r#"update sys_users set deleted_at = $1, updated_at = $1, updated_by = $2 where id = $3 and deleted_at is null returning *"#,
+            r#"update sys_users set deleted_at = $1, updated_at = $1, updated_by = $2,
+                   google_sub = null, google_email = null
+               where id = $3 and deleted_at is null returning *"#,
             now,
             actor_id,
             user_id
         )
-        .fetch_optional(pool)
+        .fetch_optional(conn)
         .await
     }
 

@@ -112,6 +112,50 @@
             "name": "updated_by"
           }
         }
+      },
+      {
+        "ordinal": 10,
+        "name": "session_version",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "sys_users",
+            "name": "session_version"
+          }
+        }
+      },
+      {
+        "ordinal": 11,
+        "name": "email_verified_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "sys_users",
+            "name": "email_verified_at"
+          }
+        }
+      },
+      {
+        "ordinal": 12,
+        "name": "google_sub",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "sys_users",
+            "name": "google_sub"
+          }
+        }
+      },
+      {
+        "ordinal": 13,
+        "name": "google_email",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "sys_users",
+            "name": "google_email"
+          }
+        }
       }
     ],
     "parameters": {
@@ -125,6 +169,10 @@
       true,
       true,
       true,
+      true,
+      true,
+      true,
+      false,
       true,
       true,
       true

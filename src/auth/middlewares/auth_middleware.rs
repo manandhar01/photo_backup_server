@@ -40,6 +40,9 @@ pub async fn check_token(
         .await
         .map_err(AppError::unavailable)?
         .ok_or_else(refused)?;
+    if claims.ver != user.session_version {
+        return Err(refused());
+    }
 
     Ok((token.to_string(), claims, user))
 }

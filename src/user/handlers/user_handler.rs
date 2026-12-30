@@ -1,4 +1,5 @@
 use axum::{Extension, extract::State};
+use mainstay::outbox;
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -50,8 +51,13 @@ pub async fn delete_user(
 ) -> Result<Json<UserResponseDto>, AppError> {
     ensure_self(&current, current.id == user_id)?;
 
-    match UserService::delete_user(&state.db, current.id).await? {
-        Some(user) => Ok(Json(user.into())),
+    let mut tx = state.db.begin().await?;
+    match UserService::delete_user(&mut tx, current.id).await? {
+        Some(user) => {
+            outbox::withdraw(&mut tx, None, &user.email).await?;
+            tx.commit().await?;
+            Ok(Json(user.into()))
+        }
         None => Err(AppError::NotFound("User not found".to_string())),
     }
 }
@@ -60,7 +66,8 @@ pub async fn get_self(
     State(state): State<Arc<AppState>>,
     Extension(current): Extension<UserModel>,
 ) -> Result<Json<UserResponseDto>, AppError> {
-    let Json(mut user) = load_user(&state, current.id).await?;
-    user.is_admin = state.is_admin(&current);
-    Ok(Json(user))
+    match UserService::find_user_by_id(&state.db, current.id).await? {
+        Some(user) => Ok(Json(state.describe(user))),
+        None => Err(AppError::NotFound("User not found".to_string())),
+    }
 }

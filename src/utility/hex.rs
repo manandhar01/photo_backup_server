@@ -1,3 +1,5 @@
+use sha2::{Digest, Sha256};
+
 /// Lowercase hex, two digits per byte: the format stored for SHA-256 hashes,
 /// so it must never change.
 pub fn to_hex(bytes: &[u8]) -> String {
@@ -10,10 +12,14 @@ pub fn to_hex(bytes: &[u8]) -> String {
     out
 }
 
+/// The SHA-256 of a text, as it is stored for tokens.
+pub fn sha256(text: &str) -> String {
+    to_hex(&Sha256::digest(text.as_bytes()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sha2::{Digest, Sha256};
 
     #[test]
     fn matches_the_stored_hash_format() {
