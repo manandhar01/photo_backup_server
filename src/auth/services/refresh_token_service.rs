@@ -86,12 +86,10 @@ impl RefreshTokenService {
         replaces: Option<ReplacedTokenDto>,
     ) -> Result<LoginResponseDto, AppError> {
         Ok(LoginResponseDto {
-            access_token: AuthService::generate_access_token(settings, user.id)
+            access_token: AuthService::generate_access_token(settings, user)
                 .map_err(|_| AppError::internal())?,
-            refresh_token: AuthService::generate_refresh_token(
-                settings, user.id, sign_in, replaces,
-            )
-            .map_err(|_| AppError::internal())?,
+            refresh_token: AuthService::generate_refresh_token(settings, user, sign_in, replaces)
+                .map_err(|_| AppError::internal())?,
         })
     }
 

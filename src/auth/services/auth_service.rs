@@ -14,7 +14,7 @@ pub struct AuthService {}
 impl AuthService {
     pub fn generate_access_token(
         settings: &TokenSettings,
-        id: i32,
+        user: &UserModel,
     ) -> Result<String, jsonwebtoken::errors::Error> {
         let expiration = Utc::now()
             .checked_add_signed(Duration::seconds(settings.access_seconds))
@@ -22,7 +22,8 @@ impl AuthService {
             .timestamp() as usize;
 
         let claims = ClaimsDto {
-            sub: id,
+            sub: user.id,
+            ver: user.session_version,
             exp: expiration,
             refresh: false,
             jti: uuid::Uuid::new_v4().to_string(),
@@ -39,7 +40,7 @@ impl AuthService {
 
     pub fn generate_refresh_token(
         settings: &TokenSettings,
-        id: i32,
+        user: &UserModel,
         sign_in: String,
         replaces: Option<ReplacedTokenDto>,
     ) -> Result<String, jsonwebtoken::errors::Error> {
@@ -49,7 +50,8 @@ impl AuthService {
             .timestamp() as usize;
 
         let claims = ClaimsDto {
-            sub: id,
+            sub: user.id,
+            ver: user.session_version,
             exp: expiration,
             refresh: true,
             jti: uuid::Uuid::new_v4().to_string(),

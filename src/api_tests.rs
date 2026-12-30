@@ -21,6 +21,8 @@ use crate::config::TokenSettings;
 use crate::media::services::RENAMED_ZONES;
 use mainstay::secret::Secret;
 
+mod sign_in;
+
 struct TestApp {
     router: Router,
     upload_dir: TempDir,
