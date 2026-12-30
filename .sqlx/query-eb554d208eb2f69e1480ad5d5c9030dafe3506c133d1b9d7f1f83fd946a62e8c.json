@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "update sys_users set deleted_at = $1, updated_at = $1, updated_by = $2 where id = $3 and deleted_at is null returning *",
+  "query": "update sys_users set deleted_at = $1, updated_at = $1, updated_by = $2,\n                   google_sub = null, google_email = null\n               where id = $3 and deleted_at is null returning *",
   "describe": {
     "columns": [
       {
@@ -182,5 +182,5 @@
       true
     ]
   },
-  "hash": "779006f852067ab6670306344bc49d944da3d04215c9729e829408f250d85286"
+  "hash": "eb554d208eb2f69e1480ad5d5c9030dafe3506c133d1b9d7f1f83fd946a62e8c"
 }

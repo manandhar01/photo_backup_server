@@ -83,6 +83,8 @@ Without `GOOGLE_CLIENT_ID` the routes that take a `credential` answer `404`.
 `<web_app>/google/phone?challenge=…` in the browser, with the verifier's SHA-256 in lowercase hex. After Google, that page
 goes to `photobackupapp://auth/google?code=…` (or `?error=cancelled`, `failed` or `unknown`). The code works
 once, for 2 minutes, and only with the verifier, so another app that catches the link can't use it.
+This doesn't help against a hostile app on the phone that opens that page itself, with a challenge of its own;
+the page therefore waits for a press and asks whether the person came from the app.
 
 **Logging out** ends every token given out for that sign-in. Other devices stay signed in.
 

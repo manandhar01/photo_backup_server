@@ -22,7 +22,7 @@ and a web client.
 You need:
 
 - [Rust](https://rustup.rs); `rustup` installs the right version by itself
-- PostgreSQL, with an empty database
+- PostgreSQL 15 or newer, with an empty database
 - `ffmpeg` 8.1 or newer, with `libx264`
 
 ```bash

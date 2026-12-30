@@ -1051,3 +1051,20 @@ async fn by_hand(pool: PgPool) {
     let service = router.into_make_service_with_connect_info::<SocketAddr>();
     axum::serve(listener, service).await.unwrap();
 }
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_deleted_account_lets_go_of_its_google_account(pool: PgPool) {
+    let app = app_with_google(pool.clone());
+    let (alice, _) = app.user("alice").await;
+    let (bob, _) = app.user("bob").await;
+    let credential = signed("1", "x@gmail.com");
+    let res = app.connect(&alice, &credential, "correct horse").await;
+    assert_eq!(res.status, StatusCode::OK, "{:?}", res.json());
+    let uri = format!("/user/id/{}", id_of(&pool, "alice").await);
+    assert_eq!(
+        app.status(Method::DELETE, &uri, &alice).await,
+        StatusCode::OK
+    );
+    let res = app.connect(&bob, &credential, "correct horse").await;
+    assert_eq!(res.status, StatusCode::OK, "{:?}", res.json());
+}

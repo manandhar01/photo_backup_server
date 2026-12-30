@@ -351,6 +351,9 @@ At start the server brings its database up to date, before it accepts requests. 
 why and doesn't start. An older version refuses a database that a newer one has updated, so make a
 backup first if you may want to go back.
 
+Versions from before email codes don't know that a new password ends sign-ins. If you go back to one,
+set a new `JWT_SECRET` too: it signs everybody out, also whoever a new password had shut out.
+
 If the server says that some accounts' emails differ only in letter case, give all but one of them
 another email (`update users set email = '...' where id = ...`), then start it again. It changes
 nothing until then. At that point the table still has its old name, `users`.

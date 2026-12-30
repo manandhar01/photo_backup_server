@@ -173,6 +173,7 @@ impl UserService {
         .await
     }
 
+    /// Its Google account can be connected to another one then.
     pub async fn delete_user(
         conn: &mut PgConnection,
         user_id: i32,
@@ -182,7 +183,9 @@ impl UserService {
 
         sqlx::query_as!(
             UserModel,
-            r#"update sys_users set deleted_at = $1, updated_at = $1, updated_by = $2 where id = $3 and deleted_at is null returning *"#,
+            r#"update sys_users set deleted_at = $1, updated_at = $1, updated_by = $2,
+                   google_sub = null, google_email = null
+               where id = $3 and deleted_at is null returning *"#,
             now,
             actor_id,
             user_id
