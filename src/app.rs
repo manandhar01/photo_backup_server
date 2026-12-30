@@ -20,13 +20,14 @@ use crate::auth::{routes::auth_routes, services::AttemptLimits};
 use crate::backup::services::BackupConfig;
 use crate::config::{Settings, TokenSettings};
 use crate::device::routes::device_routes;
+use crate::email::Email;
 use crate::errors::app_error::AppError;
 use crate::media::routes::{media_file_routes, media_routes};
 use crate::media::services::{DateQueue, PlaybackQueue, UploadFinisher};
 use crate::storage::routes::storage_routes;
 use crate::storage::services::{Folder, FolderService, Mark};
 use crate::test::routes::test_routes;
-use crate::user::{models::UserModel, routes::user_routes};
+use crate::user::{dtos::UserResponseDto, models::UserModel, routes::user_routes};
 use crate::utility::request_limits::{self, ANSWER_WITHIN, LONGEST_PAUSE};
 
 #[derive(Debug, Clone)]
@@ -68,6 +69,7 @@ pub struct AppState {
     pub changes: TaskTracker,
     /// Attempts to sign in and to register.
     pub attempts: Arc<AttemptLimits>,
+    pub email: Email,
 }
 
 impl AppState {
@@ -84,6 +86,15 @@ impl AppState {
     pub fn is_admin_email(&self, email: &str) -> bool {
         // ASCII only: other letters can lower-case to these, and would let someone else in.
         self.admin_emails.contains(&email.to_ascii_lowercase())
+    }
+
+    /// An account as its owner sees it.
+    pub fn describe(&self, user: UserModel) -> UserResponseDto {
+        let is_admin = self.is_admin(&user);
+        UserResponseDto {
+            is_admin,
+            ..user.into()
+        }
     }
 
     pub fn ensure_admin(&self, user: &UserModel) -> Result<(), AppError> {
@@ -139,6 +150,7 @@ pub(crate) fn update_failed(e: MigrateError) -> String {
 /// Connects to the database, brings it up to date and builds the router.
 pub async fn create_app(settings: Settings, stop: Stop) -> Result<(Router, Arc<AppState>), String> {
     let pool = connect(&settings).await?;
+    let email = Email::new(pool.clone(), &settings.mail)?;
     let state = Arc::new(AppState {
         db: pool,
         tokens: settings.tokens,
@@ -160,6 +172,7 @@ pub async fn create_app(settings: Settings, stop: Stop) -> Result<(Router, Arc<A
         stop,
         changes: TaskTracker::new(),
         attempts: Default::default(),
+        email,
     });
     if state.admin_emails.is_empty() {
         tracing::info!("ADMIN_EMAILS is not set: nobody can see the family backup overview");

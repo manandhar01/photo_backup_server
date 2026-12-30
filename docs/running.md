@@ -157,6 +157,25 @@ left empty is the same as one left out.
 | `JWT_VALIDITY` | `3600` | Access token lifetime, seconds |
 | `JWT_REFRESH_VALIDITY` | `7776000` | Refresh token lifetime, seconds (90 days). Every refresh issues a new token, so this is how long a device, e.g. a phone backing up in the background, can go without connecting before signing in again |
 
+**Email**
+
+For [forgotten passwords](#email). Without `SMTP_HOST` the server sends none, and everything else works.
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `SMTP_HOST` | not set (off) | The mail server's name |
+| `SMTP_PORT` | `587` | Its port |
+| `SMTP_TLS` | `starttls` | `starttls`, `tls` (usually port 465), or `none`, only for a mail server on the same machine |
+| `SMTP_USER` | none | User name to sign in with |
+| `SMTP_PASS` | none | Its password |
+| `MAIL_FROM` | required with `SMTP_HOST` | The sender, e.g. `Photo Backup <photos@example.com>` |
+| `SMTP_BACKUP_HOST` | none | A second mail server, for what the first one doesn't take |
+| `SMTP_BACKUP_PORT` | `587` | Its port |
+| `SMTP_BACKUP_TLS` | `starttls` | As `SMTP_TLS` |
+| `SMTP_BACKUP_USER` | none | User name to sign in with |
+| `SMTP_BACKUP_PASS` | none | Its password |
+| `SMTP_BACKUP_FROM` | `MAIL_FROM` | The sender there |
+
 **Backups**
 
 | Variable | Default | Purpose |
@@ -190,6 +209,21 @@ restart again.
 **To make someone an admin,** let them register first, then add their email to `ADMIN_EMAILS` and
 restart. Such an email can't be registered later, because nothing proves that it belongs to whoever
 types it. Only the very first account may use one.
+
+**Email.** With a mail server in the [settings](#settings), people can set a new password with a code when
+they forget theirs. That needs an address known to be theirs: each person confirms it once with a code, in
+the web app or the phone app. Accounts from before start unconfirmed and sign in as always. The log says
+every 10 minutes whether email works, in a line with `email: ok` or `email: failed`.
+
+**A forgotten password without email,** or for an unconfirmed address, is set on the server, with the same
+settings as the server has:
+
+```bash
+photo_backup_server reset-password someone@example.com    # asks for the new one twice
+docker compose exec -it server photo_backup_server reset-password someone@example.com
+```
+
+**A new password signs every device out,** also phones: they back up again once somebody signs in on them.
 
 **Too many wrong passwords** block signing in for up to 15 minutes. Restarting the server clears that.
 Devices that are signed in aren't affected.

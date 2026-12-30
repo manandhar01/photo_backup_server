@@ -6,12 +6,13 @@
 use chrono::Utc;
 use mainstay::{
     cause::{self, Safe},
+    codes,
     workers::Workers,
 };
 use std::{future::Future, sync::Arc, time::Duration};
 
 use crate::app::AppState;
-use crate::auth::services::RefreshTokenService;
+use crate::auth::services::{RefreshTokenService, ResetService};
 use crate::backup::services::BackupService;
 use crate::errors::app_error::AppError;
 use crate::media::services::{
@@ -65,6 +66,8 @@ pub async fn start(state: &Arc<AppState>) -> Workers {
     }
 
     every(w, "expired sign-ins", DAY, state, delete_expired_tokens);
+    every(w, "old codes", DAY, state, delete_old_codes);
+    state.email.start(w);
     every(w, "abandoned uploads", HOUR, state, sweep_uploads);
     every(w, "trash", HOUR, state, purge_trash);
     if state.integrity_scan_interval.is_some() {
@@ -168,6 +171,12 @@ async fn delete_expired_tokens(state: Arc<AppState>) -> Result<(), AppError> {
     if n > 0 {
         tracing::info!("Deleted {n} expired refresh token(s)");
     }
+    Ok(())
+}
+
+async fn delete_old_codes(state: Arc<AppState>) -> Result<(), AppError> {
+    codes::purge(&state.db, DAY).await?;
+    ResetService::delete_expired(&state.db).await?;
     Ok(())
 }
 

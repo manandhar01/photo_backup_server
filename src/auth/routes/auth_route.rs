@@ -6,7 +6,10 @@ use std::sync::Arc;
 
 use crate::app::AppState;
 use crate::auth::{
-    handlers::{login, logout, refresh_tokens, register, verify},
+    handlers::{
+        forgot_password, login, logout, refresh_tokens, register, reset_code, reset_password,
+        verify, ways,
+    },
     middlewares::{auth_middleware, refresh_token_middleware},
 };
 
@@ -29,7 +32,11 @@ pub fn auth_routes(app_state: Arc<AppState>) -> Router {
 
     let other_routes = Router::new()
         .route("/auth/login", post(login))
-        .route("/auth/register", post(register));
+        .route("/auth/register", post(register))
+        .route("/auth/ways", get(ways))
+        .route("/auth/forgot-password", post(forgot_password))
+        .route("/auth/reset-code", post(reset_code))
+        .route("/auth/reset-password", post(reset_password));
 
     other_routes
         .merge(verify_route)

@@ -5,6 +5,16 @@ use crate::auth::{dtos::LoginActivityDto, models::LoginActivityModel};
 pub struct LoginActivityService {}
 
 impl LoginActivityService {
+    /// Records it. A failure is only logged: the sign-in itself doesn't depend on it.
+    pub async fn record(pool: &PgPool, activity: LoginActivityDto) {
+        if let Err(e) = Self::create_log(pool, activity).await {
+            tracing::error!(
+                "Failed to save login activity: {}",
+                mainstay::cause::of_database(&e)
+            );
+        }
+    }
+
     pub async fn create_log(
         pool: &PgPool,
         activity: LoginActivityDto,

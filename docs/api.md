@@ -12,11 +12,11 @@ JSON over HTTP. For how to run the server, see [running.md](running.md).
 
 ## Basics
 
-**Sign-in.** Every route here needs an access token (`Authorization: Bearer …`), except `/api/health`,
-`/auth/register` and `/auth/login`. `/auth/refresh-tokens` and `/auth/logout` take the refresh token
+**Sign-in.** Every route here needs an access token (`Authorization: Bearer …`), except `/api/health`
+and those marked *open*. `/auth/refresh-tokens` and `/auth/logout` take the refresh token
 instead. Callers only see their own media, albums and account; anything else is `404`.
 
-**`401` and `503`.** On a route that needs a token, `401` means that the token is bad or ended, or the account deleted. When the
+**`401` and `503`.** On a route that needs a token, `401` means that the token is bad or ended, or the account deleted. A wrong code or a wrong current password is `400`, so that clients keep their tokens. When the
 server can't reach its database it answers `503`: clients should keep their tokens and try again
 later. `POST /media` also answers `503` while the server's photo disk isn't connected: keep the photo
 and send it again later.
@@ -39,12 +39,19 @@ is for people and may change; programs should use the status or `code`. Only `41
 
 | Method | Route | Description |
 | --- | --- | --- |
-| `POST` | `/auth/register` | Create an account; `403` when registration is closed |
-| `POST` | `/auth/login` | Log in and receive tokens |
+| `GET` | `/auth/ways` | *Open.* What the server offers besides email and password: `{"email": true, "google": null}`. `email`: it can send codes. Older servers answer `404`: offer neither |
+| `POST` | `/auth/register` | *Open.* Create an account; `403` when registration is closed |
+| `POST` | `/auth/login` | *Open.* Log in and receive tokens |
 | `POST` | `/auth/refresh-tokens` | Exchange a refresh token for new tokens |
 | `POST` | `/auth/logout` | End the sign-in of the refresh token sent as the bearer token (`204`) |
 | `GET` | `/auth/verify` | Check an access token |
-| `GET` | `/user/self` | Current user, with `is_admin` (whether the account is listed in `ADMIN_EMAILS`) |
+| `POST` | `/auth/forgot-password` | *Open.* Send a code: `{"email"}`. Always `204`, whether or not one was sent |
+| `POST` | `/auth/reset-code` | *Open.* Check it: `{"email", "code"}`, returns `{"token"}` for the next step |
+| `POST` | `/auth/reset-password` | *Open.* Set the new password: `{"token", "password"}`. Signs in, as `/auth/login` |
+| `GET` | `/user/self` | Current user, with `is_admin` (whether the account is listed in `ADMIN_EMAILS`), `email_confirmed` and `google_email` (the connected Google account, or `null`) |
+| `POST` | `/user/self/email-code` | Send a code to an address, the present one or a new one: `{"email", "password"}`, with the current password. `204`; `409` if one was sent less than a minute ago |
+| `POST` | `/user/self/email` | Confirm that address, which becomes the account's: `{"email", "code"}`, returns the user. `409` if another account has it |
+| `POST` | `/user/self/password` | Change the password: `{"current", "password"}`. Signs every other device out and returns new tokens for this one |
 | `GET` | `/user/id/{id}`, `/user/uuid/{uuid}` | The caller's own account; `404` for any other |
 | `DELETE` | `/user/id/{id}` | Delete the caller's own account; `404` for any other. It can't be used any more, but its photos stay on the server |
 
@@ -52,12 +59,24 @@ is for people and may change; programs should use the status or `code`. Only `41
 is itself used to refresh, so a device that didn't get the answer can ask again. If an app and its
 background task refresh at the same moment, each gets a token and both keep working.
 
+**Codes** have six digits, sent as text (`"012345"`), and work once, for 15 minutes and five tries. There is a new
+one a minute after the last at the earliest, and 10 a day for one address. Without a mail server the routes
+that send one answer `404`.
+
+**A confirmed email** is one that a code was sent to and came back from. Only such an account can set a new
+password with a code: another address may be a typing mistake, and somebody else's. `/auth/forgot-password`
+doesn't say that. Signing in with the password needs no confirmed email.
+
+**A new password,** set or changed, ends every token of the account at once, access tokens included. One set
+with a code also disconnects Google.
+
 **Logging out** ends every token given out for that sign-in. Other devices stay signed in.
 
 **Too many attempts.** In 15 minutes, 10 wrong passwords are allowed for one account and 30 from one
 visitor (an IP address, or an IPv6 network). After that `/auth/login` answers `429` with
 `Retry-After`, even for the right password. Registering is limited the same way and counted
-separately; there, every attempt counts. Devices that are signed in are never limited.
+separately; there, every attempt counts. Wrong codes count for the visitor, and wrong current passwords for both. A visitor
+can ask for 30 codes. Devices that are signed in are never limited.
 
 ## Uploading and downloading
 

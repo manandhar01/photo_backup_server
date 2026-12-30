@@ -5,7 +5,6 @@ use axum::{
 };
 use axum_extra::{TypedHeader, headers::UserAgent};
 use core::net::SocketAddr;
-use sqlx::PgPool;
 use std::sync::Arc;
 use tracing::{info, warn};
 
@@ -20,8 +19,6 @@ use crate::auth::{
 use crate::errors::app_error::AppError;
 use crate::errors::extract::Json;
 use crate::user::{dtos::UserResponseDto, models::UserModel, services::UserService};
-
-const MIN_PASSWORD_LENGTH: usize = 8;
 
 fn validate_registration(payload: &RegisterRequestDto) -> Result<(), AppError> {
     let email = payload.email.trim();
@@ -38,22 +35,7 @@ fn validate_registration(payload: &RegisterRequestDto) -> Result<(), AppError> {
         return Err(AppError::BadRequest("A valid email is required".into()));
     }
 
-    if payload.password.chars().count() < MIN_PASSWORD_LENGTH {
-        return Err(AppError::BadRequest(format!(
-            "Password must be at least {MIN_PASSWORD_LENGTH} characters"
-        )));
-    }
-
-    Ok(())
-}
-
-async fn record_login_activity(pool: &PgPool, activity: LoginActivityDto) {
-    if let Err(e) = LoginActivityService::create_log(pool, activity).await {
-        tracing::error!(
-            "Failed to save login activity: {}",
-            mainstay::cause::of_database(&e)
-        );
-    }
+    PasswordService::check_new(&payload.password)
 }
 
 pub async fn register(
@@ -146,7 +128,7 @@ pub async fn login(
         ip_address: Some(ip.to_string()),
         user_agent: user_agent.map(|TypedHeader(ua)| ua.to_string()),
     };
-    record_login_activity(&state.db, activity).await;
+    LoginActivityService::record(&state.db, activity).await;
 
     match user {
         Some(user) if right => {
@@ -186,7 +168,7 @@ pub async fn refresh_tokens(
     {
         Ok(response) => response,
         Err(e) => {
-            record_login_activity(&state.db, activity).await;
+            LoginActivityService::record(&state.db, activity).await;
             warn!(
                 "Token refresh failed: user_id={}, reason={}",
                 user.id,
@@ -197,7 +179,7 @@ pub async fn refresh_tokens(
     };
 
     activity.success = true;
-    record_login_activity(&state.db, activity).await;
+    LoginActivityService::record(&state.db, activity).await;
     info!("Token refresh successful: user_id={}", user.id);
 
     Ok(Json(response))

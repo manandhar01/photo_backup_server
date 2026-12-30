@@ -4,12 +4,14 @@
 use axum::http::HeaderValue;
 use mainstay::{
     config::{ConfigError, from_vars, min_length},
+    mail::MailConfig,
     secret::Secret,
 };
 use serde::Deserialize;
 use std::{net::IpAddr, ops::RangeInclusive, path::PathBuf, str::FromStr, time::Duration};
 
 use crate::backup::services::BackupConfig;
+use crate::email;
 
 const HOUR: u64 = 60 * 60;
 const TEN_YEARS_IN_DAYS: u64 = 3650;
@@ -54,6 +56,8 @@ pub struct Settings {
     pub trusted_proxies: Vec<IpAddr>,
     /// Web apps that may call the server; empty for any.
     pub frontend_origins: Vec<HeaderValue>,
+    /// The mail servers; without one, nobody can be sent a code.
+    pub mail: MailConfig,
 }
 
 /// The settings as written. Their names are the fields' in capitals.
@@ -111,6 +115,10 @@ const NAMES: [&str; 22] = [
 /// Used exactly as written. In the others, spaces around the value don't count.
 const EXACT: [&str; 4] = ["DATABASE_URL", "JWT_SECRET", "UPLOAD_DIR", "PG_DUMP_PATH"];
 
+fn names() -> impl Iterator<Item = &'static str> {
+    NAMES.into_iter().chain(MailConfig::NAMES)
+}
+
 impl Settings {
     /// Reads `.env`, if there is one, and the environment, which wins.
     pub fn from_env() -> Result<Self, String> {
@@ -123,7 +131,7 @@ impl Settings {
         }
 
         let mut vars = Vec::new();
-        for name in NAMES {
+        for name in names() {
             if let Some(value) = std::env::var_os(name) {
                 let value = value
                     .into_string()
@@ -135,6 +143,8 @@ impl Settings {
     }
 
     fn from_vars(vars: Vec<(String, String)>) -> Result<Self, String> {
+        let mail = MailConfig::from_vars(vars.iter().cloned()).map_err(|e| e.to_string())?;
+        email::check(&mail)?;
         // `NAME=` with nothing after it is the same as no line.
         let vars = vars
             .into_iter()
@@ -251,6 +261,7 @@ impl Settings {
                     "FRONTEND_ORIGIN must be addresses like https://photos.example.com, \
                      without a path, separated by commas",
                 )?,
+            mail,
         })
     }
 }
@@ -292,7 +303,7 @@ fn origin(written: &str) -> Option<HeaderValue> {
 fn unreadable_line(line: &str) -> String {
     let name = line.split('=').next().unwrap_or_default().trim();
     let name = name.strip_prefix("export ").unwrap_or(name).trim();
-    if NAMES.contains(&name) {
+    if names().any(|known| known == name) {
         format!("the line {name} in the .env file can't be read (not shown here)")
     } else {
         "a line in the .env file can't be read (not shown here)".into()
@@ -321,8 +332,7 @@ mod tests {
 
     #[test]
     fn everything_else_has_a_default() {
-        let all_blank: Vec<_> = NAMES
-            .into_iter()
+        let all_blank: Vec<_> = names()
             .filter(|n| NEEDED.iter().all(|(needed, _)| needed != n))
             .map(|n| (n, " "))
             .collect();
@@ -343,6 +353,7 @@ mod tests {
             assert_eq!(s.timezone, chrono_tz::UTC);
             assert!(s.admin_emails.is_empty() && s.trusted_proxies.is_empty());
             assert!(s.frontend_origins.is_empty());
+            assert!(s.mail.main.host.is_none() && s.mail.backup.host.is_none());
         }
     }
 
@@ -362,6 +373,12 @@ mod tests {
             ("ALLOW_REGISTRATION", "TRUE"),
             ("ADMIN_EMAILS", "Me@Example.com, ,you@example.com"),
             ("TRUSTED_PROXIES", "127.0.0.1, ::1"),
+            ("SMTP_HOST", "smtp.example.com"),
+            ("SMTP_USER", "user"),
+            ("SMTP_PASS", " with spaces "),
+            ("MAIL_FROM", "Photos <photos@example.com>"),
+            ("SMTP_BACKUP_HOST", "smtp2.example.com"),
+            ("SMTP_BACKUP_PORT", "2525"),
             (
                 "FRONTEND_ORIGIN",
                 "http://localhost:3000, https://Photos.example.com/",
@@ -380,6 +397,9 @@ mod tests {
         assert_eq!(backup.pg_dump, "pg_dump");
         assert_eq!(s.admin_emails, ["me@example.com", "you@example.com"]);
         assert_eq!(s.trusted_proxies.len(), 2);
+        assert_eq!(s.mail.main.host.as_deref(), Some("smtp.example.com"));
+        assert_eq!(s.mail.main.password.unwrap().expose(), " with spaces ");
+        assert_eq!(s.mail.backup.port, 2525);
         assert_eq!(
             s.frontend_origins,
             ["http://localhost:3000", "https://photos.example.com"]
@@ -431,9 +451,35 @@ mod tests {
             ("FRONTEND_ORIGIN", "*"),
             ("FRONTEND_ORIGIN", "marker.example.com"),
             ("FRONTEND_ORIGIN", "https://photos.example.com/marker"),
+            ("SMTP_HOST", "https://marker.example.com"),
+            ("SMTP_PORT", "marker"),
+            ("SMTP_BACKUP_HOST", "marker.example.com"),
         ] {
             let error = read(&[(name, value)]).expect_err(&format!("{name}={value}"));
             assert!(error.contains(name), "{name}={value}: {error}");
+            assert!(!error.contains("marker"), "{error}");
+        }
+    }
+
+    /// Found out at the start, not when somebody has forgotten their password.
+    #[test]
+    fn mail_settings_that_dont_fit_together_stop_the_start() {
+        let host = ("SMTP_HOST", "marker.example.com");
+        let from = ("MAIL_FROM", "marker");
+        for (vars, name) in [
+            (vec![host], "MAIL_FROM"),
+            (vec![host, from], "MAIL_FROM"),
+            (
+                vec![
+                    host,
+                    ("MAIL_FROM", "a@example.com"),
+                    ("SMTP_USER", "marker"),
+                ],
+                "SMTP_PASS",
+            ),
+        ] {
+            let error = read(&vars).unwrap_err();
+            assert!(error.contains(name), "{error}");
             assert!(!error.contains("marker"), "{error}");
         }
     }
@@ -458,7 +504,7 @@ mod tests {
     fn every_setting_is_documented() {
         let docs = include_str!("../../docs/running.md");
         let example = include_str!("../../env.example");
-        for name in NAMES {
+        for name in names() {
             assert!(docs.contains(&format!("| `{name}` |")), "docs: {name}");
             let line = format!("{name}=");
             assert!(example.lines().any(|l| l.starts_with(&line)), "{name}");

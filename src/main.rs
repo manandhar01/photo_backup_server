@@ -14,6 +14,7 @@ mod auth;
 mod backup;
 mod config;
 mod device;
+mod email;
 mod errors;
 mod media;
 mod storage;
@@ -24,6 +25,7 @@ mod workers;
 
 use crate::{
     app::{connect, create_app},
+    auth::services::ResetService,
     config::Settings,
     errors::app_error::AppError,
     storage::services::{Folder, FolderService},
@@ -68,9 +70,11 @@ async fn run() -> Result<(), String> {
     let settings = Settings::from_env()?;
     let arguments: Vec<String> = std::env::args().skip(1).collect();
     if !arguments.is_empty() {
-        return accept_folder(&settings, &arguments)
-            .await
-            .map_err(|e| format!("{e}. Nothing was changed"));
+        let done = match arguments[0].as_str() {
+            "reset-password" => reset_password(&settings, &arguments[1..]).await,
+            _ => accept_folder(&settings, &arguments).await,
+        };
+        return done.map_err(|e| format!("{e}. Nothing was changed"));
     }
     let port = settings.port;
     let stop = Stop::on_signal().map_err(|e| cause::of(&e.into()))?;
@@ -103,6 +107,21 @@ async fn run() -> Result<(), String> {
     served.map_err(|e| cause::of(&e.into()))
 }
 
+/// `reset-password EMAIL`: for an account whose owner can't get a code.
+async fn reset_password(settings: &Settings, arguments: &[String]) -> Result<(), String> {
+    let [email] = arguments else {
+        return Err("write it as: reset-password EMAIL".into());
+    };
+    let ask = |what: &str| rpassword::prompt_password(what).map_err(|e| cause::of(&e.into()));
+    let password = ask("New password: ")?;
+    if ask("Again: ")? != password {
+        return Err("the passwords aren't the same".into());
+    }
+    ResetService::by_owner(&connect(settings).await?, email, &password).await?;
+    println!("The password is set, and every device was signed out.");
+    Ok(())
+}
+
 /// `accept-folder uploads` or `accept-folder backups`: the owner says that the disk mounted there
 /// now is the right one.
 async fn accept_folder(settings: &Settings, arguments: &[String]) -> Result<(), String> {
@@ -110,7 +129,9 @@ async fn accept_folder(settings: &Settings, arguments: &[String]) -> Result<(), 
         [command, name] if command == "accept-folder" => Folder::from_name(name),
         _ => None,
     };
-    let folder = folder.ok_or("unknown arguments. There is only: accept-folder uploads|backups")?;
+    let folder = folder.ok_or(
+        "unknown arguments. There are only: accept-folder uploads|backups, reset-password EMAIL",
+    )?;
     let dir = match folder {
         Folder::Uploads => &settings.upload_dir,
         Folder::Backups => &settings.backup.as_ref().ok_or("BACKUP_DIR is not set")?.dir,

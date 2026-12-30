@@ -101,6 +101,38 @@ impl UserService {
         .await
     }
 
+    /// Gives the account an address that a code has shown to be its owner's.
+    pub async fn set_email(
+        conn: &mut PgConnection,
+        user_id: i32,
+        email: &str,
+    ) -> sqlx::Result<UserModel> {
+        sqlx::query_as!(
+            UserModel,
+            r#"update sys_users set email = $2, email_verified_at = now(), updated_at = now()
+               where id = $1 returning *"#,
+            user_id,
+            email
+        )
+        .fetch_one(conn)
+        .await
+    }
+
+    pub async fn set_password(
+        conn: &mut PgConnection,
+        user_id: i32,
+        hash: &str,
+    ) -> sqlx::Result<()> {
+        sqlx::query!(
+            r#"update sys_users set password_hash = $2 where id = $1"#,
+            user_id,
+            hash
+        )
+        .execute(conn)
+        .await?;
+        Ok(())
+    }
+
     /// Whether an account still has a password stored by a version that used bcrypt.
     pub async fn any_bcrypt_password(pool: &PgPool) -> sqlx::Result<bool> {
         sqlx::query_scalar!(
@@ -141,7 +173,10 @@ impl UserService {
         .await
     }
 
-    pub async fn delete_user(pool: &PgPool, user_id: i32) -> sqlx::Result<Option<UserModel>> {
+    pub async fn delete_user(
+        conn: &mut PgConnection,
+        user_id: i32,
+    ) -> sqlx::Result<Option<UserModel>> {
         let actor_id = AuthService::id();
         let now = Utc::now();
 
@@ -152,7 +187,7 @@ impl UserService {
             actor_id,
             user_id
         )
-        .fetch_optional(pool)
+        .fetch_optional(conn)
         .await
     }
 

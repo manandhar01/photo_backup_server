@@ -9,6 +9,10 @@ pub struct UserResponseDto {
     pub id: i32,
     pub uuid: Uuid,
     pub email: String,
+    /// Whether a code sent to `email` was right.
+    pub email_confirmed: bool,
+    /// The connected Google account's address.
+    pub google_email: Option<String>,
     pub username: String,
     /// Whether this account can see the admin pages (ADMIN_EMAILS).
     pub is_admin: bool,
@@ -25,6 +29,8 @@ impl From<UserModel> for UserResponseDto {
             id: user.id,
             uuid: user.uuid,
             email: user.email,
+            email_confirmed: user.email_verified_at.is_some(),
+            google_email: user.google_email,
             username: user.username,
             is_admin: false,
             created_at: user.created_at,
