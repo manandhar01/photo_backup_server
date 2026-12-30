@@ -1733,8 +1733,8 @@ dependencies = [
 
 [[package]]
 name = "mainstay"
-version = "0.2.3"
-source = "git+https://github.com/manandhar01/mainstay?tag=v0.2.3#d7b1f1523d27db80e5885cb1e125b9d7354cf135"
+version = "0.2.7"
+source = "git+https://github.com/manandhar01/mainstay?tag=v0.2.7#ad75cc6a20e4d942722ab64cb727bcf5910e2ed5"
 dependencies = [
  "anyhow",
  "argon2",
@@ -3161,7 +3161,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.4.4",
+ "getrandom 0.3.4",
  "once_cell",
  "rustix",
  "windows-sys 0.61.2",
