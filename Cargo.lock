@@ -1878,8 +1878,8 @@ dependencies = [
 
 [[package]]
 name = "mainstay"
-version = "0.2.7"
-source = "git+https://github.com/manandhar01/mainstay?tag=v0.2.7#ad75cc6a20e4d942722ab64cb727bcf5910e2ed5"
+version = "0.2.8"
+source = "git+https://github.com/manandhar01/mainstay?tag=v0.2.8#89e35a508107084f13712eb0f6d243a8d66c6333"
 dependencies = [
  "anyhow",
  "argon2",
@@ -1910,8 +1910,8 @@ dependencies = [
 
 [[package]]
 name = "mainstay-test"
-version = "0.2.7"
-source = "git+https://github.com/manandhar01/mainstay?tag=v0.2.7#ad75cc6a20e4d942722ab64cb727bcf5910e2ed5"
+version = "0.2.8"
+source = "git+https://github.com/manandhar01/mainstay?tag=v0.2.8#89e35a508107084f13712eb0f6d243a8d66c6333"
 dependencies = [
  "axum",
  "base64 0.23.1",
