@@ -946,6 +946,44 @@ async fn other_users_media_is_not_found(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "./migrations")]
+async fn every_answer_has_the_security_headers(pool: PgPool) {
+    let app = test_app(pool);
+    let (alice, _) = app.user("alice").await;
+    app.upload_file(&alice, "photo.png", &png_bytes(), 2).await;
+    let id = app.first_media_id(&alice).await;
+    let file = format!("/media/{id}/stream?original=true");
+
+    for (method, uri, token, status) in [
+        (Method::GET, "/api/health", None, StatusCode::OK),
+        (Method::GET, &file, Some(alice.as_str()), StatusCode::OK),
+        (Method::GET, &file, None, StatusCode::UNAUTHORIZED),
+        (Method::GET, "/no-such-route", None, StatusCode::NOT_FOUND),
+        (
+            Method::PUT,
+            "/api/health",
+            None,
+            StatusCode::METHOD_NOT_ALLOWED,
+        ),
+    ] {
+        let res = app.request(method, uri, token, None, &[]).await;
+        assert_eq!(res.status, status, "{uri}");
+        let header = |name: &str| {
+            let value = res.headers.get(name);
+            value.map_or("", |value| value.to_str().unwrap())
+        };
+        assert_eq!(header("x-frame-options"), "DENY", "{uri}");
+        assert_eq!(header("x-content-type-options"), "nosniff", "{uri}");
+        assert_eq!(
+            header("referrer-policy"),
+            "strict-origin-when-cross-origin",
+            "{uri}"
+        );
+        let policy = header("content-security-policy");
+        assert!(policy.contains("frame-ancestors 'none'"), "{uri}: {policy}");
+    }
+}
+
+#[sqlx::test(migrations = "./migrations")]
 async fn photo_upload_has_metadata_and_webp_thumbnail(pool: PgPool) {
     let app = test_app(pool);
     let (alice, _) = app.user("alice").await;
