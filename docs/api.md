@@ -24,6 +24,10 @@ and send it again later.
 **Errors** are JSON: `{"message": "name is required", "status": 422, "code": "FORM_ERROR"}`. `message`
 is for people and may change; programs should use the status or `code`. Only `416` has no body.
 
+**Security headers.** Every answer tells browsers not to show it in a frame, not to guess its type, and
+not to load anything from elsewhere into it. What a web client on another address may read is set by
+`FRONTEND_ORIGIN`, not by these.
+
 **Time limits.**
 
 - Ordinary requests are answered within 25 seconds, or with `503`. A change goes on after that, and

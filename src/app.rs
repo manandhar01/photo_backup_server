@@ -229,7 +229,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .merge(storage_routes(state.clone()));
     let files = media_file_routes(state.clone());
 
-    request_limits::ordinary(ordinary, state.changes.clone(), ANSWER_WITHIN)
+    let router = request_limits::ordinary(ordinary, state.changes.clone(), ANSWER_WITHIN)
         .merge(request_limits::files(files, LONGEST_PAUSE))
         .merge(
             Router::new()
@@ -237,7 +237,9 @@ pub fn build_router(state: Arc<AppState>) -> Router {
                 .with_state(state),
         )
         .fallback(async || AppError::NotFound("Not found".into()))
-        .method_not_allowed_fallback(async || AppError::MethodNotAllowed)
+        .method_not_allowed_fallback(async || AppError::MethodNotAllowed);
+    // Around everything, so that refusals and files have them too.
+    mainstay::web::Headers::new().apply(router)
 }
 
 /// For monitoring: 200, or 503 when the database doesn't answer within 2 seconds.
